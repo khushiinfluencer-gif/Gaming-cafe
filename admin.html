@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cafe admin</title>
+<style id="s"></style></head><body>
+<header><h1>Cafe admin</h1><div id="auth"></div></header>
+<main id="app"></main>
+<script type="module">
+import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmt, css } from "./firebase.js";
+document.getElementById("s").textContent = css;
+const $ = (id) => document.getElementById(id);
+let date = new Date().toISOString().slice(0, 10), bookings = [], stations = [];
+
+onAuthStateChanged(auth, async (u) => {
+  $("auth").innerHTML = u ? `<button class="ghost" id="out">Log out</button>` : "";
+  if (u) $("out").onclick = () => signOut(auth);
+  if (!u) { $("app").innerHTML = `<div class="panel"><h2>Admin login</h2><button id="in">Log in with Google</button></div>`; $("in").onclick = login; return; }
+  const a = await fs.getDoc(fs.doc(db, "admins", u.uid));
+  if (!a.exists()) { $("app").innerHTML = `<div class="panel"><h2>Not an admin</h2><p class="mute">Your user ID is <code>${u.uid}</code>. Add it as a document in the <b>admins</b> collection in Firestore, then reload.</p></div>`; return; }
+  start();
+});
+
+function start() {
+  fs.onSnapshot(fs.collection(db, "bookings"), (s) => {
+    bookings = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
+  fs.onSnapshot(fs.collection(db, "stations"), (s) => {
+    stations = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
+}
+
+function render() {
+  const list = bookings.filter((b) => b.date === date && b.status !== "failed")
+    .sort((a, b) => a.hours[0] - b.hours[0]);
+  const revenue = list.filter((b) => b.status === "confirmed").reduce((s, b) => s + b.amount, 0);
+  $("app").innerHTML = `
+  <div class="panel"><div class="row" style="justify-content:space-between">
+    <label>Date <input type="date" id="dt" value="${date}"></label><div><h2>₹${revenue}</h2><span class="mute">confirmed today</span></div></div></div>
+  <div class="panel wrap"><h2>Bookings</h2>${list.length ? `<table><tr><th>Time</th><th>Station</th><th>Customer</th><th>Paid</th><th>Status</th><th></th></tr>${list.map((b) =>
+    `<tr><td>${b.hours.map(fmt).join(", ")}</td><td>${b.stationName}</td><td>${b.userName || b.userEmail}</td><td>₹${b.amount}</td>
+    <td><span class="tag ${b.status}">${b.status}</span></td>
+    <td>${b.status === "confirmed" || b.status === "conflict" ? `<button class="ghost" data-c="${b.id}">Cancel + refund</button>` : ""}</td></tr>`).join("")}</table>` : `<p class="mute">No bookings for this date.</p>`}</div>
+  <div class="panel"><h2>Stations</h2>
+    ${stations.map((s) => `<div class="row" style="margin-bottom:8px"><b style="min-width:120px">${s.name}</b>
+      <span class="mute">₹</span><input type="number" min="0" value="${s.pricePerHour}" data-p="${s.id}" style="width:90px">
+      <button class="ghost" data-t="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("")}
+    <div class="row"><input id="nn" placeholder="New station, e.g. PC 5"><input id="np" type="number" placeholder="₹ per hour" style="width:120px"><button id="add">Add station</button></div></div>`;
+  $("dt").onchange = (e) => { date = e.target.value; render(); };
+  document.querySelectorAll("[data-c]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Cancel this booking and refund the customer?")) return;
+    b.disabled = true; await fn("adminCancel")({ bookingId: b.dataset.c }); });
+  document.querySelectorAll("[data-p]").forEach((i) => i.onchange = () =>
+    fs.updateDoc(fs.doc(db, "stations", i.dataset.p), { pricePerHour: +i.value }));
+  document.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => {
+    const s = stations.find((x) => x.id === b.dataset.t); fs.updateDoc(fs.doc(db, "stations", s.id), { active: s.active === false }); });
+  $("add").onclick = () => { if ($("nn").value && $("np").value)
+    fs.addDoc(fs.collection(db, "stations"), { name: $("nn").value, pricePerHour: +$("np").value, active: true }); };
+}
+</script></body></html>

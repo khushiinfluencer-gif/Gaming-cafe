@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Book a gaming slot</title>
+<style id="s"></style></head><body>
+<header><h1>Book a gaming slot</h1><div id="auth"></div></header>
+<main id="app"></main>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script type="module">
+import { auth, db, fn, login, signOut, onAuthStateChanged, fs, OPEN, CLOSE, fmt, css } from "./firebase.js";
+document.getElementById("s").textContent = css;
+const $ = (id) => document.getElementById(id);
+let user, stations = [], stationId, date = new Date().toISOString().slice(0, 10), picked = new Set(), taken = {}, unsub;
+
+onAuthStateChanged(auth, (u) => {
+  user = u;
+  $("auth").innerHTML = u ? `<span class="mute">${u.displayName || u.email}</span> <button class="ghost" id="out">Log out</button>`
+                          : `<button id="in">Log in with Google</button>`;
+  (u ? $("out") : $("in")).onclick = () => (u ? signOut(auth) : login());
+  render(); if (u) watchMine();
+});
+
+fs.onSnapshot(fs.collection(db, "stations"), (s) => {
+  stations = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false);
+  if (!stationId && stations.length) stationId = stations[0].id;
+  render(); watchSlots();
+});
+
+function watchSlots() {
+  unsub && unsub();
+  unsub = fs.onSnapshot(fs.query(fs.collection(db, "slots"), fs.where("date", "==", date)), (s) => {
+    taken = {}; const now = Date.now();
+    s.docs.forEach((d) => { const v = d.data();
+      if (v.status === "confirmed" || v.holdUntil > now) taken[`${v.stationId}_${v.hour}`] = 1; });
+    render();
+  });
+}
+
+function render() {
+  const st = stations.find((s) => s.id === stationId);
+  if (!stations.length) { $("app").innerHTML = `<p class="mute">No stations yet. Check back soon.</p>`; return; }
+  let slots = "";
+  for (let h = OPEN; h < CLOSE; h++) {
+    const t = taken[`${stationId}_${h}`] || (date === new Date().toISOString().slice(0, 10) && h <= new Date().getHours());
+    slots += `<button class="slot ${picked.has(h) ? "on" : ""}" data-h="${h}" ${t ? "disabled" : ""}>${fmt(h)}</button>`;
+  }
+  const total = st ? st.pricePerHour * picked.size : 0;
+  $("app").innerHTML = `
+  <div class="panel"><div class="row">
+    <label>Station <select id="st">${stations.map((s) => `<option value="${s.id}" ${s.id === stationId ? "selected" : ""}>${s.name} · ₹${s.pricePerHour}/hr</option>`).join("")}</select></label>
+    <label>Date <input type="date" id="dt" value="${date}" min="${new Date().toISOString().slice(0, 10)}"></label></div>
+    <div class="slots">${slots}</div></div>
+  <div class="panel row" style="justify-content:space-between"><div><h2>₹${total}</h2><span class="mute">${picked.size} hour(s) selected</span></div>
+    <button id="pay" ${picked.size ? "" : "disabled"}>${user ? "Pay and book" : "Log in to book"}</button></div>
+  <p class="msg" id="msg"></p><div id="mine"></div>`;
+  $("st").onchange = (e) => { stationId = e.target.value; picked.clear(); render(); };
+  $("dt").onchange = (e) => { date = e.target.value; picked.clear(); watchSlots(); render(); };
+  document.querySelectorAll(".slot").forEach((b) => b.onclick = () => {
+    const h = +b.dataset.h; picked.has(h) ? picked.delete(h) : picked.add(h); render(); });
+  $("pay").onclick = pay; paintMine();
+}
+
+async function pay() {
+  if (!user) return login();
+  $("pay").disabled = true; $("msg").textContent = "";
+  try {
+    const { data: o } = await fn("createOrder")({ stationId, date, hours: [...picked] });
+    new Razorpay({
+      key: o.keyId, amount: o.amount, currency: "INR", order_id: o.orderId, name: "Game Cafe",
+      prefill: { name: user.displayName, email: user.email },
+      handler: async (r) => {
+        await fn("verifyPayment")({ bookingId: o.bookingId, ...r });
+        picked.clear(); render(); $("msg").style.color = "var(--free)"; $("msg").textContent = "Booked! See you there.";
+      },
+      modal: { ondismiss: () => render() },
+    }).open();
+  } catch (e) { $("msg").textContent = e.message; $("pay").disabled = false; }
+}
+
+let mine = [];
+function watchMine() {
+  fs.onSnapshot(fs.query(fs.collection(db, "bookings"), fs.where("uid", "==", user.uid)), (s) => {
+    mine = s.docs.map((d) => d.data()).filter((b) => b.status !== "failed")
+      .sort((a, b) => (b.date + b.hours[0]).localeCompare(a.date + a.hours[0]));
+    paintMine();
+  });
+}
+function paintMine() {
+  const el = $("mine"); if (!el || !user) return;
+  el.innerHTML = mine.length ? `<h2>My bookings</h2>` + mine.map((b) =>
+    `<div class="panel row" style="justify-content:space-between"><div><b>${b.stationName}</b><br><span class="mute">${b.date} · ${b.hours.map(fmt).join(", ")} · ₹${b.amount}</span></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") : "";
+}
+</script></body></html>
