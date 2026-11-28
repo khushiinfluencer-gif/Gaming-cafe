@@ -62,7 +62,7 @@ async function createOrder(user, data) {
   } catch (e) {
     await releaseSlots(stationId, date, hours);
     await ref.update({ status: "failed" });
-    throw new E(500, "Could not start payment. Try again.");
+    throw new E(500, "Razorpay: " + ((e.error && e.error.description) || e.message));
   }
 }
 
