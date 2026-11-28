@@ -117,8 +117,7 @@ exports.handler = async (event) => {
     if (!actions[action]) throw new E(404, "Unknown action.");
     return reply(200, await actions[action](user, data));
   } catch (e) {
-    console.error(e);
-    return reply(e.status || 500, { error: e.status ? e.message : "Something went wrong." });
+    return reply(e.status || 500, { error: e.status ? e.message : "Server error: " + e.message });
   }
 };
 
