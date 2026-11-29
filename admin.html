@@ -4,6 +4,7 @@
 <main class="wide" id="app"></main>
 <script type="module">
 import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmtT, fmtD, ist, esc, rate, router, css } from "./firebase.js";
+import { GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
 let scr = "home", eid = null, flt = "all", stations = [], games = [], cats = [], bookings = [], ready = false;
@@ -63,7 +64,7 @@ const V = {
 function render() { if (!ready) return; $("app").innerHTML = top() + (V[scr] || V.home)(); }
 
 const A = {
-  login: () => login(), back: () => R.back(), go: (v) => R.go(v), ng: () => R.go("gf"), eg: (v) => R.go("gf", { eid: v }), flt: (v) => { flt = v; render(); },
+  login: async () => { try { await signInWithPopup(auth, new GoogleAuthProvider()); } catch (e) { alert("Login failed: " + e.message); } }, back: () => R.back(), go: (v) => R.go(v), ng: () => R.go("gf"), eg: (v) => R.go("gf", { eid: v }), flt: (v) => { flt = v; render(); },
   out: () => { if (confirm("Are you sure you want to log out?")) signOut(auth); },
   cancel: async (v) => { if (!confirm("Cancel this booking and refund the customer?")) return;
     try { const { data } = await fn("adminCancel")({ bookingId: v }); alert(data.refunded ? "Cancelled and refunded." : "Cancelled. Refund not done automatically, check Razorpay."); } catch (e) { alert(e.message); } },
