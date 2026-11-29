@@ -5,64 +5,78 @@ const crypto = require("crypto");
 if (!admin.apps.length)
   admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 const db = admin.firestore();
-const FieldValue = admin.firestore.FieldValue;
+const FV = admin.firestore.FieldValue;
 
-const OPEN = 10, CLOSE = 23, HOLD_MS = 10 * 60 * 1000;
+const OPEN = 10 * 60, CLOSE = 23 * 60;           // cafe hours in minutes (10:00 to 23:00)
+const HOLD = 10 * 60 * 1000;                      // slot held 10 min while paying
+const DURS = [30, 60, 90, 120, 150, 180];         // allowed durations (minutes)
 const rzp = () => new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
-const slotId = (s, d, h) => `${s}_${d}_${h}`;
+const sid = (s, d, m) => `${s}_${d}_${m}`;
+const range = (start, dur) => { const a = []; for (let m = start; m < start + dur; m += 30) a.push(m); return a; };
 class E extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
-async function releaseSlots(stationId, date, hours) {
-  const b = db.batch();
-  hours.forEach((h) => b.delete(db.doc(`slots/${slotId(stationId, date, h)}`)));
-  await b.commit();
+// frees only the slots that belong to this booking
+async function release(id, b) {
+  const refs = b.slots.map((m) => db.doc(`slots/${sid(b.stationId, b.date, m)}`));
+  const snaps = await db.getAll(...refs);
+  const w = db.batch();
+  snaps.forEach((s) => { if (s.exists && s.data().bookingId === id) w.delete(s.ref); });
+  await w.commit();
 }
 
-async function confirmBooking(bookingId, paymentId) {
-  const ref = db.doc(`bookings/${bookingId}`);
+async function confirmBooking(id, paymentId) {
+  const ref = db.doc(`bookings/${id}`);
   await db.runTransaction(async (t) => {
     const b = await t.get(ref);
     if (!b.exists || b.data().status === "confirmed") return;
     const d = b.data();
-    const refs = d.hours.map((h) => db.doc(`slots/${slotId(d.stationId, d.date, h)}`));
+    const refs = d.slots.map((m) => db.doc(`slots/${sid(d.stationId, d.date, m)}`));
     const snaps = await Promise.all(refs.map((r) => t.get(r)));
-    const conflict = snaps.some((s) => s.exists && s.data().bookingId !== bookingId &&
+    const conflict = snaps.some((s) => s.exists && s.data().bookingId !== id &&
       (s.data().status === "confirmed" || s.data().holdUntil > Date.now()));
     if (conflict) return t.update(ref, { status: "conflict", paymentId });
-    refs.forEach((r, i) => t.set(r, { stationId: d.stationId, date: d.date, hour: d.hours[i],
-      status: "confirmed", holdUntil: 0, bookingId }));
-    t.update(ref, { status: "confirmed", paymentId, paidAt: FieldValue.serverTimestamp() });
+    refs.forEach((r, i) => t.set(r, { stationId: d.stationId, date: d.date, startMin: d.slots[i],
+      status: "confirmed", holdUntil: 0, bookingId: id }));
+    t.update(ref, { status: "confirmed", paymentId, paidAt: FV.serverTimestamp() });
   });
 }
 
 async function createOrder(user, data) {
-  const { stationId, date } = data;
-  const hours = [...new Set((data.hours || []).map(Number))];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !stationId || !hours.length || hours.length > 6 ||
-      hours.some((h) => !Number.isInteger(h) || h < OPEN || h >= CLOSE)) throw new E(400, "Invalid booking request.");
-  const st = await db.doc(`stations/${stationId}`).get();
-  if (!st.exists || st.data().active === false) throw new E(404, "Station not available.");
-  const station = st.data();
-  const amount = station.pricePerHour * hours.length;
+  const { stationId, gameId, date } = data;
+  const start = Number(data.start), dur = Number(data.duration);
+  const n = new Date(Date.now() + 19800000); // India time
+  const today = n.toISOString().slice(0, 10), nowMin = n.getUTCHours() * 60 + n.getUTCMinutes();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || !stationId || !gameId || !DURS.includes(dur) ||
+      !Number.isInteger(start) || start % 30 || start < OPEN || start + dur > CLOSE || (date === today && start <= nowMin))
+    throw new E(400, "Invalid booking request.");
+
+  const [st, gm] = await Promise.all([db.doc(`stations/${stationId}`).get(), db.doc(`games/${gameId}`).get()]);
+  if (!st.exists || st.data().active === false || !gm.exists || gm.data().active === false || gm.data().stationId !== stationId)
+    throw new E(404, "That game is not available.");
+  const amount = Math.round(gm.data().pricePerHour * dur / 60); // price always from server
+  const slots = range(start, dur);
   const ref = db.collection("bookings").doc();
   const now = Date.now();
+
   await db.runTransaction(async (t) => {
-    const refs = hours.map((h) => db.doc(`slots/${slotId(stationId, date, h)}`));
+    const refs = slots.map((m) => db.doc(`slots/${sid(stationId, date, m)}`));
     const snaps = await Promise.all(refs.map((r) => t.get(r)));
     snaps.forEach((s) => { if (s.exists && (s.data().status === "confirmed" || s.data().holdUntil > now))
-      throw new E(409, "Someone just took one of these slots. Pick another."); });
-    refs.forEach((r, i) => t.set(r, { stationId, date, hour: hours[i], status: "pending", holdUntil: now + HOLD_MS, bookingId: ref.id }));
-    t.set(ref, { uid: user.uid, userName: user.name || "", userEmail: user.email || "", stationId,
-      stationName: station.name, date, hours, amount, status: "pending", createdAt: FieldValue.serverTimestamp() });
+      throw new E(409, "Sorry, that time was just taken. Pick another slot."); });
+    refs.forEach((r, i) => t.set(r, { stationId, date, startMin: slots[i], status: "pending", holdUntil: now + HOLD, bookingId: ref.id }));
+    t.set(ref, { uid: user.uid, userName: user.name || "", userEmail: user.email || "", stationId, stationName: st.data().name,
+      gameId, gameName: gm.data().name, date, start, duration: dur, slots, amount, status: "pending", createdAt: FV.serverTimestamp() });
   });
+
   try {
     const order = await rzp().orders.create({ amount: amount * 100, currency: "INR", receipt: ref.id });
     await ref.update({ razorpayOrderId: order.id });
     return { bookingId: ref.id, orderId: order.id, amount: order.amount, keyId: process.env.RAZORPAY_KEY_ID };
   } catch (e) {
-    await releaseSlots(stationId, date, hours);
+    console.error(e);
+    await release(ref.id, { stationId, date, slots });
     await ref.update({ status: "failed" });
-    throw new E(500, "Razorpay: " + ((e.error && e.error.description) || e.message));
+    throw new E(500, "Could not start payment. Try again.");
   }
 }
 
@@ -83,9 +97,9 @@ async function adminCancel(user, d) {
   const snap = await ref.get();
   if (!snap.exists) throw new E(404, "No such booking.");
   const b = snap.data();
-  await releaseSlots(b.stationId, b.date, b.hours);
+  await release(snap.id, b);
   let refunded = false;
-  if (b.paymentId) { try { await rzp().payments.refund(b.paymentId, { amount: b.amount * 100 }); refunded = true; } catch (e) {} }
+  if (b.paymentId) { try { await rzp().payments.refund(b.paymentId, { amount: b.amount * 100 }); refunded = true; } catch (e) { console.error(e); } }
   await ref.update({ status: "cancelled", refunded });
   return { refunded };
 }
@@ -112,12 +126,11 @@ exports.handler = async (event) => {
     const token = (event.headers.authorization || "").replace("Bearer ", "");
     if (!token) throw new E(401, "Please log in first.");
     const user = await admin.auth().verifyIdToken(token).catch(() => { throw new E(401, "Session expired. Log in again."); });
-    const data = JSON.parse(event.body || "{}");
     const actions = { createOrder, verifyPayment, adminCancel };
     if (!actions[action]) throw new E(404, "Unknown action.");
-    return reply(200, await actions[action](user, data));
+    return reply(200, await actions[action](user, JSON.parse(event.body || "{}")));
   } catch (e) {
-    return reply(e.status || 500, { error: e.status ? e.message : "Something went wrong." });
+    if (!e.status) console.error(e);
+    return reply(e.status || 500, { error: e.status ? e.message : "Something went wrong. Try again." });
   }
 };
-
