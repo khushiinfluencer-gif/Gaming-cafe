@@ -41,20 +41,32 @@ async function confirmBooking(id, paymentId) {
   });
 }
 
+const rate = (g, n) => {
+  const r = (Array.isArray(g.rates) && g.rates.length ? g.rates : [{ slots: 1, price: (g.pricePerHour || 0) / 2 }]).slice().sort((a, b) => a.slots - b.slots);
+  let p = r[0].price; r.forEach((t) => { if (t.slots <= n) p = t.price; }); return p;
+};
+
 async function createOrder(user, data) {
-  const { stationId, gameId, date } = data;
-  const start = Number(data.start), dur = Number(data.duration);
+  const { gameId, date } = data;
+  const start = Number(data.start), dur = Number(data.duration), players = Number(data.players || 1);
+  const name = String(data.name || "").trim().slice(0, 40);
+  let phone = String(data.phone || "").replace(/\D/g, ""); if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
   const n = new Date(Date.now() + 19800000); // India time
   const today = n.toISOString().slice(0, 10), nowMin = n.getUTCHours() * 60 + n.getUTCMinutes();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || !stationId || !gameId || !DURS.includes(dur) ||
-      !Number.isInteger(start) || start % 30 || start < OPEN || start + dur > CLOSE || (date === today && start <= nowMin))
-    throw new E(400, "Invalid booking request.");
+  if (name.length < 2 || !/^\d{10}$/.test(phone)) throw new E(400, "Enter your name and a 10-digit mobile number.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || !gameId || !Number.isInteger(dur) || dur < 30 || dur > 240 || dur % 30 ||
+      !Number.isInteger(start) || start % 30 || start < OPEN || start + dur > CLOSE) throw new E(400, "Invalid booking request.");
+  if (date === today && start < nowMin + 30) throw new E(400, "Bookings close 30 minutes before the start time.");
 
-  const [st, gm] = await Promise.all([db.doc(`stations/${stationId}`).get(), db.doc(`games/${gameId}`).get()]);
-  if (!st.exists || st.data().active === false || !gm.exists || gm.data().active === false || gm.data().stationId !== stationId)
-    throw new E(404, "That game is not available.");
-  const amount = Math.round(gm.data().pricePerHour * dur / 60); // price always from server
+  const gm = await db.doc(`games/${gameId}`).get();
+  if (!gm.exists || gm.data().active === false) throw new E(404, "That game is not available.");
+  const g = gm.data(), stationId = g.stationId;
+  const st = await db.doc(`stations/${stationId}`).get();
+  if (!st.exists || st.data().active === false) throw new E(404, "That game is not available.");
+  if (!Number.isInteger(players) || players < 1 || players > (g.maxPlayers || 4)) throw new E(400, "Too many players for this game.");
+
   const slots = range(start, dur);
+  const amount = Math.round(rate(g, slots.length) * slots.length); // price always from server
   const ref = db.collection("bookings").doc();
   const now = Date.now();
 
@@ -64,8 +76,8 @@ async function createOrder(user, data) {
     snaps.forEach((s) => { if (s.exists && (s.data().status === "confirmed" || s.data().holdUntil > now))
       throw new E(409, "Sorry, that time was just taken. Pick another slot."); });
     refs.forEach((r, i) => t.set(r, { stationId, date, startMin: slots[i], status: "pending", holdUntil: now + HOLD, bookingId: ref.id }));
-    t.set(ref, { uid: user.uid, userName: user.name || "", userEmail: user.email || "", stationId, stationName: st.data().name,
-      gameId, gameName: gm.data().name, date, start, duration: dur, slots, amount, status: "pending", createdAt: FV.serverTimestamp() });
+    t.set(ref, { uid: user.uid, userEmail: user.email || "", customerName: name, phone, players, stationId, stationName: st.data().name,
+      gameId, gameName: g.name, date, start, duration: dur, slots, amount, status: "pending", createdAt: FV.serverTimestamp() });
   });
 
   try {
