@@ -66,7 +66,7 @@ async function createOrder(user, data) {
   if (!Number.isInteger(players) || players < 1 || players > (g.maxPlayers || 4)) throw new E(400, "Too many players for this game.");
 
   const slots = range(start, dur);
-  const amount = Math.round(rate(g, slots.length) * slots.length); // price always from server
+  const amount = Math.round(rate(g, slots.length) * slots.length * players); // per-person price, multiplied by player count
   const ref = db.collection("bookings").doc();
   const now = Date.now();
 
