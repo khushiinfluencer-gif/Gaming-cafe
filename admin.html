@@ -3,60 +3,87 @@
 <style id="s"></style></head><body>
 <main class="wide" id="app"></main>
 <script type="module">
-import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmtT, fmtD, ist, esc, css } from "./firebase.js";
+import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmtT, fmtD, ist, esc, rate, router, css } from "./firebase.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
-let tab = "dash", flt = "all", stations = [], games = [], bookings = [], ready = false, msg = "";
+let scr = "home", eid = null, flt = "all", stations = [], games = [], cats = [], bookings = [], ready = false;
+const R = router(show);
+function show(s) { scr = s.scr; eid = s.eid || null; render(); scrollTo(0, 0); }
 
 onAuthStateChanged(auth, async (u) => {
-  if (!u) { $("app").innerHTML = `<div class="card"><h2>Admin login</h2><button class="btn" id="in">Log in with Google</button></div>`; $("in").onclick = login; return; }
+  if (!u || u.isAnonymous) { $("app").innerHTML = `<div class="card"><h2>Admin login</h2><button class="btn" data-a="login">Log in with Google</button></div>`; return; }
   const a = await fs.getDoc(fs.doc(db, "admins", u.uid));
   if (!a.exists()) { $("app").innerHTML = `<div class="card"><h2>Not an admin</h2><p class="mute">Your user ID: <code>${esc(u.uid)}</code><br>Add it as a document ID in the <b>admins</b> collection in Firestore, then reload.</p></div>`; return; }
   ready = true;
-  fs.onSnapshot(fs.collection(db, "bookings"), (s) => { bookings = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => b.start != null && b.status !== "failed"); if (tab !== "setup") render(); });
-  fs.onSnapshot(fs.collection(db, "stations"), (s) => { stations = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
-  fs.onSnapshot(fs.collection(db, "games"), (s) => { games = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
+  fs.onSnapshot(fs.collection(db, "bookings"), (s) => { bookings = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => b.start != null && b.status !== "failed"); if (["home", "bk"].includes(scr)) render(); });
+  const sub = (c, set) => fs.onSnapshot(fs.collection(db, c), (s) => { set(s.docs.map((d) => ({ id: d.id, ...d.data() }))); if (scr !== "gf") render(); });
+  sub("stations", (x) => stations = x); sub("games", (x) => games = x); sub("categories", (x) => cats = x);
 });
 
-const key = (b) => b.date + String(b.start).padStart(4, "0");
-function render() {
-  if (!ready) return;
-  const t = ist(), conf = bookings.filter((b) => b.status === "confirmed");
-  const live = (b) => b.date === t.date && b.start <= t.min && t.min < b.start + b.duration;
-  const done = (b) => b.date < t.date || (b.date === t.date && b.start + b.duration <= t.min);
-  let body = "";
-  if (tab === "dash") body = `<div class="grid"><div class="card"><small>Total bookings</small><div class="stat">${conf.length}</div></div>
-    <div class="card"><small>Revenue</small><div class="stat">₹${conf.reduce((s, b) => s + b.amount, 0)}</div></div>
-    <div class="card"><small>Today's bookings</small><div class="stat">${conf.filter((b) => b.date === t.date).length}</div></div>
-    <div class="card"><small>Active sessions</small><div class="stat">${conf.filter(live).length}</div></div></div>`;
-  if (tab === "book") {
-    const list = bookings.filter((b) => flt === "all" || (flt === "up" ? b.status === "confirmed" && !done(b) : b.status === "confirmed" && done(b))).sort((a, b) => key(b).localeCompare(key(a)));
-    body = `<div class="chips">${[["all", "All"], ["up", "Upcoming"], ["done", "Completed"]].map(([k, l]) => `<button class="chip ${flt === k ? "on" : ""}" data-a="flt" data-v="${k}">${l}</button>`).join("")}</div>
-    ${list.map((b) => `<div class="card row"><div><b>${esc(b.userName || b.userEmail)}</b><small>${esc(b.gameName)} on ${esc(b.stationName)} · ${fmtD(b.duration)} · ₹${b.amount}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}</div>
-      <div style="text-align:right"><span class="tag ${b.status}">${b.status}</span>${["confirmed", "conflict"].includes(b.status) && !done(b) ? `<br><button class="ghost bad" style="margin-top:6px" data-a="cancel" data-v="${b.id}">Cancel + refund</button>` : ""}</div></div>`).join("") || `<p class="mute">No bookings.</p>`}`;
-  }
-  if (tab === "setup") body = `${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h2>Stations / consoles</h2>
-    ${stations.map((s) => `<div class="card row"><b>${esc(s.icon || "🎮")} ${esc(s.name)}</b><button class="ghost" data-a="tst" data-v="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("")}
-    <div class="card rows"><input id="sn" placeholder="Name, e.g. PS5 Station"><input id="si" placeholder="Emoji icon, e.g. 🎮"><input id="su" placeholder="Image link (optional)"><button class="btn sm" data-a="addst">Add station</button></div>
-    <h2>Games and rates</h2>
-    ${games.map((g) => `<div class="card row"><div><b>${esc(g.name)}</b><small>on ${esc(stations.find((s) => s.id === g.stationId)?.name || "?")}</small></div>
-      <div class="row"><span class="mute">₹/hr</span><input type="number" min="0" style="width:90px" value="${g.pricePerHour}" data-p="${g.id}"><button class="ghost" data-a="tg" data-v="${g.id}">${g.active === false ? "Enable" : "Disable"}</button></div></div>`).join("")}
-    <div class="card rows"><input id="gn" placeholder="Game name, e.g. FIFA 25"><select id="gs">${stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select><input id="gp" type="number" min="0" placeholder="₹ per hour"><button class="btn sm" data-a="addg">Add game</button></div>`;
-  $("app").innerHTML = `<div class="top"><span class="brand">Game<span>Cafe</span> Admin</span><button class="ghost" data-a="out">Log out</button></div>
-    <div class="chips">${[["dash", "Dashboard"], ["book", "Bookings"], ["setup", "Games & rates"]].map(([k, l]) => `<button class="chip ${tab === k ? "on" : ""}" data-a="tab" data-v="${k}">${l}</button>`).join("")}</div>${body}`;
-}
+const T = { bk: "Bookings", gm: "Games & rates", gf: "Game", ct: "Categories", stn: "Stations" };
+const top = () => scr === "home" ? `<div class="top"><span class="brand">Game<span>Cafe</span> Admin</span><button class="ghost" data-a="out">Log out</button></div>`
+  : `<div class="top"><button class="ghost" data-a="back">← Back</button><b>${T[scr]}</b><span style="width:70px"></span></div>`;
+const tier = (s, p, first) => `<div class="rows tier"><input class="ts" type="number" min="1" value="${s}" ${first ? "readonly" : ""} aria-label="From slots" placeholder="From slots"><input class="tp" type="number" min="1" value="${p}" placeholder="₹ per 30 min" aria-label="Price per 30 min"><button class="ghost bad" data-a="rmt" ${first ? "disabled" : ""}>✕</button></div>`;
+const img = (g) => g.imageUrl ? `<img class="sq" src="${esc(g.imageUrl)}" alt="">` : `<div class="sq">🎮</div>`;
+const stName = (id) => esc(stations.find((s) => s.id === id)?.name || "?");
+
+const V = {
+  home: () => { const t = ist(), c = bookings.filter((b) => b.status === "confirmed");
+    const live = (b) => b.date === t.date && b.start <= t.min && t.min < b.start + b.duration;
+    return `<div class="grid"><div class="card"><small>Total bookings</small><div class="stat">${c.length}</div></div><div class="card"><small>Revenue</small><div class="stat">₹${c.reduce((s, b) => s + b.amount, 0)}</div></div>
+    <div class="card"><small>Today's bookings</small><div class="stat">${c.filter((b) => b.date === t.date).length}</div></div><div class="card"><small>Active sessions</small><div class="stat">${c.filter(live).length}</div></div></div>
+    <h2>Manage</h2><div class="grid">${[["bk", "📅", "Bookings"], ["gm", "🎮", "Games & rates"], ["ct", "🏷️", "Categories"], ["stn", "🕹️", "Stations"]].map(([k, i, l]) => `<button class="card" data-a="go" data-v="${k}"><span class="ic">${i}</span><b>${l}</b></button>`).join("")}</div>`; },
+
+  bk: () => { const t = ist(), done = (b) => b.date < t.date || (b.date === t.date && b.start + b.duration <= t.min), k = (b) => b.date + String(b.start).padStart(4, "0");
+    const l = bookings.filter((b) => flt === "all" || (flt === "up" ? b.status === "confirmed" && !done(b) : b.status === "confirmed" && done(b))).sort((a, b) => k(b).localeCompare(k(a)));
+    return `<div class="chips">${[["all", "All"], ["up", "Upcoming"], ["done", "Completed"]].map(([x, y]) => `<button class="chip ${flt === x ? "on" : ""}" data-a="flt" data-v="${x}">${y}</button>`).join("")}</div>
+    ${l.map((b) => `<div class="card row"><div><b>${esc(b.customerName || b.userName || b.userEmail)}</b> ${b.phone ? `<a href="tel:${esc(b.phone)}" style="color:var(--or)">${esc(b.phone)}</a>` : ""}
+      <small>${esc(b.gameName)} on ${esc(b.stationName)} · ${b.players || 1} player(s) · ${fmtD(b.duration)} · ₹${b.amount}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}</div>
+      <div style="text-align:right"><span class="tag ${b.status}">${b.status}</span>${["confirmed", "conflict"].includes(b.status) && !done(b) ? `<br><button class="ghost bad" style="margin-top:6px" data-a="cancel" data-v="${b.id}">Cancel + refund</button>` : ""}</div></div>`).join("") || `<p class="mute">No bookings.</p>`}`; },
+
+  gm: () => `<button class="btn" data-a="ng">+ Add game</button><p></p>${games.map((g) => `<div class="card row"><div class="rows" style="flex-wrap:nowrap;gap:12px;align-items:center"><div class="thumb">${img(g)}</div><div><b>${esc(g.name)}${g.active === false ? " (off)" : ""}</b><small>on ${stName(g.stationId)} · ${esc(cats.find((c) => c.id === g.categoryId)?.name || "No category")}</small><small>₹${rate(g, 1)} per 30 min</small></div></div>
+    <div><button class="ghost" data-a="eg" data-v="${g.id}">Edit</button> <button class="ghost" data-a="tg" data-v="${g.id}">${g.active === false ? "Enable" : "Disable"}</button></div></div>`).join("") || `<p class="mute">No games yet.</p>`}`,
+
+  gf: () => { const g = games.find((x) => x.id === eid) || {}, rs = g.rates?.length ? g.rates : [{ slots: 1, price: g.pricePerHour ? g.pricePerHour / 2 : "" }];
+    return `<div class="card"><h3>Game name</h3><input id="gn" value="${esc(g.name || "")}">
+    <h3>Console / station it runs on</h3><select id="gs">${stations.map((s) => `<option value="${s.id}" ${s.id === g.stationId ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+    <h3>Category</h3><select id="gc"><option value="">None</option>${cats.map((c) => `<option value="${c.id}" ${c.id === g.categoryId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+    <h3>Image link (Cloudinary, shown as a square)</h3><input id="gi" value="${esc(g.imageUrl || "")}" placeholder="https://res.cloudinary.com/...">
+    <h3>Max players at once</h3><input id="gm" type="number" min="1" max="10" value="${g.maxPlayers || 4}">
+    <h3>Rates: price per 30 minutes</h3><small style="margin-bottom:8px">"From slots" is how many 30-min slots are booked. Example: 1 → ₹100 and 2 → ₹80 means 30 min costs ₹100, and 1 hour or more costs ₹80 per 30 min.</small>
+    <div id="tiers">${rs.map((r, i) => tier(r.slots, r.price, i === 0)).join("")}</div><button class="ghost" data-a="addt">+ Add rate</button>
+    <p><button class="btn" data-a="svg">Save game</button></p></div>`; },
+
+  ct: () => `<div class="card rows"><input id="cn" placeholder="New category, e.g. Racing"><button class="btn sm" data-a="addc">Add</button></div>
+    ${cats.map((c) => `<div class="card row"><b>${esc(c.name)}</b><button class="ghost bad" data-a="delc" data-v="${c.id}">Delete</button></div>`).join("") || `<p class="mute">No categories yet.</p>`}`,
+
+  stn: () => `<div class="card rows"><input id="sn" placeholder="New console / station, e.g. PS5-02"><button class="btn sm" data-a="adds">Add</button></div>
+    ${stations.map((s) => `<div class="card row"><b>${esc(s.name)}${s.active === false ? " (off)" : ""}</b><button class="ghost" data-a="tst" data-v="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("") || `<p class="mute">No stations yet.</p>`}`,
+};
+function render() { if (!ready) return; $("app").innerHTML = top() + (V[scr] || V.home)(); }
 
 const A = {
-  tab: (v) => { tab = v; msg = ""; render(); }, flt: (v) => { flt = v; render(); }, out: () => signOut(auth),
+  login: () => login(), back: () => R.back(), go: (v) => R.go(v), ng: () => R.go("gf"), eg: (v) => R.go("gf", { eid: v }), flt: (v) => { flt = v; render(); },
+  out: () => { if (confirm("Are you sure you want to log out?")) signOut(auth); },
   cancel: async (v) => { if (!confirm("Cancel this booking and refund the customer?")) return;
     try { const { data } = await fn("adminCancel")({ bookingId: v }); alert(data.refunded ? "Cancelled and refunded." : "Cancelled. Refund not done automatically, check Razorpay."); } catch (e) { alert(e.message); } },
-  tst: (v) => { const s = stations.find((x) => x.id === v); fs.updateDoc(fs.doc(db, "stations", v), { active: s.active === false }); },
   tg: (v) => { const g = games.find((x) => x.id === v); fs.updateDoc(fs.doc(db, "games", v), { active: g.active === false }); },
-  addst: async () => { const n = $("sn").value.trim(); if (!n) return;
-    await fs.addDoc(fs.collection(db, "stations"), { name: n, icon: $("si").value.trim() || "🎮", imageUrl: $("su").value.trim(), active: true }); msg = ""; },
-  addg: async () => { const n = $("gn").value.trim(), p = +$("gp").value, s = $("gs").value; if (!n || !p || !s) { msg = "Enter game name, station and price."; return render(); }
-    await fs.addDoc(fs.collection(db, "games"), { name: n, stationId: s, pricePerHour: p, active: true }); msg = ""; },
+  tst: (v) => { const s = stations.find((x) => x.id === v); fs.updateDoc(fs.doc(db, "stations", v), { active: s.active === false }); },
+  addt: () => $("tiers").insertAdjacentHTML("beforeend", tier("", "", false)),
+  rmt: (v, t) => t.closest(".tier").remove(),
+  svg: async () => {
+    const name = $("gn").value.trim(), stationId = $("gs").value, imageUrl = $("gi").value.trim(), maxPlayers = Math.min(10, Math.max(1, +$("gm").value || 4));
+    const m = new Map(); document.querySelectorAll(".tier").forEach((r) => { const s = +r.querySelector(".ts").value, p = +r.querySelector(".tp").value; if (s >= 1 && p > 0) m.set(s, p); });
+    const rates = [...m].map(([slots, price]) => ({ slots, price })).sort((a, b) => a.slots - b.slots);
+    if (!name || !stationId) return alert("Enter the game name and choose a station.");
+    if (!rates.length || rates[0].slots !== 1) return alert("Add the price for 1 slot (30 min).");
+    if (imageUrl && !imageUrl.startsWith("https://")) return alert("Image link must start with https://");
+    const data = { name, stationId, categoryId: $("gc").value, imageUrl, maxPlayers, rates };
+    try { eid ? await fs.setDoc(fs.doc(db, "games", eid), data, { merge: true }) : await fs.addDoc(fs.collection(db, "games"), { ...data, active: true }); R.back(); } catch (e) { alert(e.message); }
+  },
+  addc: async () => { const n = $("cn").value.trim(); if (n) await fs.addDoc(fs.collection(db, "categories"), { name: n }); },
+  delc: async (v) => { if (confirm("Delete this category? Its games will become uncategorised.")) await fs.deleteDoc(fs.doc(db, "categories", v)); },
+  adds: async () => { const n = $("sn").value.trim(); if (n) await fs.addDoc(fs.collection(db, "stations"), { name: n, active: true }); },
 };
-document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t) A[t.dataset.a](t.dataset.v); });
-document.addEventListener("change", (e) => { if (e.target.dataset.p) fs.updateDoc(fs.doc(db, "games", e.target.dataset.p), { pricePerHour: +e.target.value }); });
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t && !t.disabled) A[t.dataset.a](t.dataset.v, t); });
 </script></body></html>

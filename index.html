@@ -4,110 +4,150 @@
 <main id="app"></main><div class="bar" id="bar"></div>
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script type="module">
-import { auth, db, fn, login, signOut, onAuthStateChanged, fs, OPEN, CLOSE, fmtT, fmtD, ist, esc, css } from "./firebase.js";
+import { auth, db, fn, login, guest, signOut, onAuthStateChanged, fs, OPEN, CLOSE, fmtT, fmtD, ist, esc, rate, router, css } from "./firebase.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
-let user, stations = [], games = [], sid, gid, date = ist().date, dur = 60, start = null, taken = {}, mine = [];
-let scr = "home", tab = "up", busy = false, err = "", last = null, unSlots, unMine;
+let user, stations = [], games = [], cats = [], mine = [], taken = {}, scr = "home", gid = null, date = ist().date, sel = [], players = 1;
+let q = "", cat = "all", cons = "all", sort = "def", tab = "up", busy = false, err = "", note = "", last = null, form = { name: "", phone: "" }, unSlots, unMine;
+const R = router(show);
+const game = () => games.find((x) => x.id === gid), stOf = (g) => stations.find((s) => s.id === g.stationId);
+const sq = (g) => g.imageUrl ? `<img class="sq" src="${esc(g.imageUrl)}" alt="" loading="lazy">` : `<div class="sq">🎮</div>`;
 
-onAuthStateChanged(auth, (u) => {
+onAuthStateChanged(auth, async (u) => {
   user = u; unMine && unMine(); mine = [];
-  if (u) unMine = fs.onSnapshot(fs.query(fs.collection(db, "bookings"), fs.where("uid", "==", u.uid)), (s) => {
-    mine = s.docs.map((d) => d.data()).filter((b) => b.status !== "failed" && b.start != null); render(); });
-  render();
+  if (u) {
+    unMine = fs.onSnapshot(fs.query(fs.collection(db, "bookings"), fs.where("uid", "==", u.uid)), (s) => {
+      mine = s.docs.map((d) => d.data()).filter((b) => b.status !== "failed" && b.start != null); render(1); });
+    try { const p = await fs.getDoc(fs.doc(db, "users", u.uid)), d = p.exists() ? p.data() : {};
+      form.name = form.name || d.name || (u.isAnonymous ? "" : u.displayName) || ""; form.phone = form.phone || d.phone || ""; } catch (e) {}
+  }
+  render(1);
 });
-fs.onSnapshot(fs.collection(db, "stations"), (s) => { stations = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false); render(); });
-fs.onSnapshot(fs.collection(db, "games"), (s) => { games = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false); render(); });
+const sub = (c, set) => fs.onSnapshot(fs.collection(db, c), (s) => { set(s.docs.map((d) => ({ id: d.id, ...d.data() }))); render(1); });
+sub("stations", (x) => stations = x.filter((s) => s.active !== false));
+sub("games", (x) => games = x.filter((g) => g.active !== false));
+sub("categories", (x) => cats = x);
 
 function watch() {
   unSlots && unSlots();
   unSlots = fs.onSnapshot(fs.query(fs.collection(db, "slots"), fs.where("date", "==", date)), (s) => {
     taken = {}; const now = Date.now();
     s.docs.forEach((d) => { const v = d.data(); if (v.status === "confirmed" || v.holdUntil > now) taken[`${v.stationId}_${v.startMin}`] = 1; });
-    if (start != null && blocked(start)) start = null;
-    render();
+    const g = game(); if (g && sel.some((m) => taken[`${g.stationId}_${m}`])) sel = [];
+    render(1);
   });
 }
 watch();
 
-const blocked = (m) => {
-  const t = ist(); if (date === t.date && m <= t.min) return true;
-  for (let k = m; k < m + dur; k += 30) if (taken[`${sid}_${k}`]) return true;
-  return false;
-};
-const pic = (s) => s.imageUrl ? `<img src="${esc(s.imageUrl)}" alt="">` : `<span class="ic">${esc(s.icon || "🎮")}</span>`;
-const gamesOf = (id) => games.filter((g) => g.stationId === id);
+function show(s) {
+  scr = s.scr; if (s.gid) gid = s.gid; err = ""; note = "";
+  if (scr === "book" && !game()) scr = "home"; if (scr === "done" && !last) scr = "home";
+  render(); scrollTo(0, 0);
+}
+
+const top = (t) => `<div class="top"><button class="ghost" data-a="back">← Back</button><b>${t}</b><span style="width:70px"></span></div>`;
+const visible = () => games.filter((g) => stOf(g) && (cat === "all" || g.categoryId === cat) && (cons === "all" || g.stationId === cons) &&
+  (!q || g.name.toLowerCase().includes(q.toLowerCase()))).sort((a, b) => sort === "lo" ? rate(a, 1) - rate(b, 1) : sort === "hi" ? rate(b, 1) - rate(a, 1) : 0);
+const list = () => visible().map((g) => `<button class="card gm" data-a="game" data-v="${g.id}">${sq(g)}<b>${esc(g.name)}</b><small>on ${esc(stOf(g).name)}</small><span class="or">₹${rate(g, 1)} / 30 min</span></button>`).join("") || `<p class="mute">No games found.</p>`;
+const details = () => `<input id="nm" placeholder="Your name" value="${esc(form.name)}" autocomplete="name" style="margin-bottom:8px"><input id="ph" type="tel" inputmode="numeric" placeholder="Mobile number" value="${esc(form.phone)}" autocomplete="tel">`;
 
 const V = {
-  home: () => `<h1>Level Up<br><span>Your Fun!</span></h1><p class="mute">Book your gaming station now</p>
-    <h2>Our Stations</h2>${stations.length ? `<div class="grid">${stations.map((s) => { const p = gamesOf(s.id).map((g) => g.pricePerHour);
-      return `<button class="card st" data-a="st" data-v="${s.id}">${pic(s)}<b>${esc(s.name)}</b><small>${p.length ? "from ₹" + Math.min(...p) + "/hr" : "No games yet"}</small></button>`; }).join("")}</div>` : `<p class="mute">Loading stations…</p>`}
-    <h2>Why choose us?</h2><div class="grid"><div class="card"><b>⚡ Instant booking</b></div><div class="card"><b>🔒 Secure payments</b></div></div>`,
+  home: () => `<h1>Level Up<br><span>Your Fun!</span></h1><input id="q" placeholder="Search games" value="${esc(q)}" style="margin:6px 0 10px">
+    <div class="chips hs">${[["all", "All"], ...cats.map((c) => [c.id, c.name])].map(([k, l]) => `<button class="chip ${cat === k ? "on" : ""}" data-a="cat" data-v="${k}">${esc(l)}</button>`).join("")}</div>
+    <div class="rows" style="margin-bottom:12px"><select id="cs"><option value="all">All consoles</option>${stations.map((s) => `<option value="${s.id}" ${cons === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+    <select id="so"><option value="def">Sort</option><option value="lo" ${sort === "lo" ? "selected" : ""}>Price: low to high</option><option value="hi" ${sort === "hi" ? "selected" : ""}>Price: high to low</option></select></div>
+    <div class="grid" id="list">${list()}</div>`,
 
   book: () => {
-    const s = stations.find((x) => x.id === sid); if (!s) return "";
-    const gs = gamesOf(sid), g = gs.find((x) => x.id === gid), total = g ? Math.round(g.pricePerHour * dur / 60) : 0;
-    let slots = ""; for (let m = OPEN; m + dur <= CLOSE; m += 30)
-      slots += `<button class="slot ${start === m ? "on" : ""}" data-a="s" data-v="${m}" ${blocked(m) ? "disabled" : ""}>${fmtT(m)}<small>to ${fmtT(m + dur)}</small></button>`;
-    return `<div class="top"><button class="ghost" data-a="go" data-v="home">← Back</button><b>Book Your Session</b><span></span></div>
-    <div class="card row"><div><b style="font-size:1.3rem">${esc(s.name)}</b><small>Pick a game to play</small></div>${pic(s)}</div>
-    <h3>Choose game</h3>${gs.length ? gs.map((x) => `<button class="game ${x.id === gid ? "on" : ""}" data-a="g" data-v="${x.id}"><b>${esc(x.name)}</b><small>on ${esc(s.name)} · ₹${x.pricePerHour}/hr</small></button>`).join("") : `<p class="mute">No games added for this station yet.</p>`}
-    <div class="rows"><div><h3>Date</h3><input type="date" id="dt" value="${date}" min="${ist().date}"></div>
-    <div><h3>Duration</h3><select id="du">${[30, 60, 90, 120, 180].map((d) => `<option value="${d}" ${d === dur ? "selected" : ""}>${fmtD(d)}</option>`).join("")}</select></div></div>
-    <h3>Select time slot</h3><div class="slots">${slots || '<p class="mute">Too long for one day.</p>'}</div>
+    const g = game(), s = stOf(g), t = ist(), n = sel.length, per = rate(g, n || 1), max = g.maxPlayers || 4;
+    const tiers = [...(g.rates?.length ? g.rates : [{ slots: 1, price: rate(g, 1) }])].sort((a, b) => a.slots - b.slots);
+    let slots = ""; for (let m = OPEN; m < CLOSE; m += 30) {
+      const off = taken[`${g.stationId}_${m}`] || (date === t.date && m < t.min + 30);
+      slots += `<button class="slot ${sel.includes(m) ? "on" : ""}" data-a="pick" data-v="${m}" ${off ? "disabled" : ""}>${fmtT(m)}<small>to ${fmtT(m + 30)}</small></button>`; }
+    return `${top("Book Your Session")}
+    <div class="card row"><div><b style="font-size:1.25rem">${esc(g.name)}</b><small>on ${esc(s.name)}</small><small>${tiers.map((x) => x.slots === 1 ? `₹${x.price} per 30 min` : `₹${x.price} per 30 min from ${fmtD(x.slots * 30)}`).join(" · ")}</small></div><div class="thumb" style="width:84px">${sq(g)}</div></div>
+    <h3>Date</h3><input type="date" id="dt" value="${date}" min="${t.date}">
+    <h3>Players (come with friends or family)</h3><div class="pl"><button class="ghost" data-a="pl" data-v="-1">−</button><b>${players}</b><button class="ghost" data-a="pl" data-v="1">+</button><small>Up to ${max} players</small></div>
+    <h3>Select time slots (30 min each)</h3><small style="margin-bottom:8px">Tap one slot, or tap next slots to play longer. Booking closes 30 min before start.</small>
+    <div class="slots">${slots}</div>
+    ${n ? `<p class="or"><b>${fmtT(sel[0])} – ${fmtT(sel[n - 1] + 30)}</b> · ${fmtD(n * 30)} · ₹${per} per 30 min</p>` : ""}
+    <h3>Your details</h3>${details()}<small>Saved for next time. No login needed.</small>
     ${err ? `<p class="msg">${esc(err)}</p>` : ""}`;
   },
 
-  done: () => `<div class="center"><div class="check">✓</div><h1>Booking <span>Confirmed!</span></h1><p class="mute">Your gaming session is all set.</p></div>
+  done: () => `${top("Booking")}<div class="center"><div class="check">✓</div><h1>Booking <span>Confirmed!</span></h1><p class="mute">Your gaming session is all set.</p></div>
     <div class="card"><b>${esc(last.game)}</b> <small>on ${esc(last.station)}</small><hr style="border:0;border-top:1px solid var(--line)">
-    ${last.date} · ${fmtT(last.start)} – ${fmtT(last.start + last.dur)}<br>Paid ₹${last.amount}</div>
-    <button class="btn" data-a="go" data-v="mine">View My Bookings</button><p class="center"><button class="ghost" data-a="go" data-v="home">Back to Home</button></p>`,
+    ${last.date} · ${fmtT(last.start)} – ${fmtT(last.start + last.dur)}<br>${last.players} player(s) · Paid ₹${last.amount}</div>
+    <button class="btn" data-a="tabnav" data-v="mine">View My Bookings</button>`,
 
   mine: () => {
-    if (!user) return `<h1>My <span>Bookings</span></h1><button class="btn" data-a="login">Log in to see bookings</button>`;
     const t = ist(), up = (b) => b.status === "confirmed" && (b.date > t.date || (b.date === t.date && b.start + b.duration > t.min));
-    const list = mine.filter((b) => (tab === "up") === up(b)).sort((a, b) => (tab === "up" ? 1 : -1) * ((a.date + String(a.start).padStart(4, "0")).localeCompare(b.date + String(b.start).padStart(4, "0"))));
-    return `<div class="top"><b style="font-size:1.4rem">My Bookings</b></div><div class="chips"><button class="chip ${tab === "up" ? "on" : ""}" data-a="tab" data-v="up">Upcoming</button><button class="chip ${tab === "past" ? "on" : ""}" data-a="tab" data-v="past">Past</button></div>
-    ${list.map((b) => `<div class="card row"><div><b>${esc(b.gameName)}</b><small>on ${esc(b.stationName)}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}<small>₹${b.amount}</small></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") || `<p class="mute">Nothing here yet.</p>`}`;
+    const k = (b) => b.date + String(b.start).padStart(4, "0");
+    const l = mine.filter((b) => (tab === "up") === up(b)).sort((a, b) => (tab === "up" ? 1 : -1) * k(a).localeCompare(k(b)));
+    return `${top("My Bookings")}<div class="chips"><button class="chip ${tab === "up" ? "on" : ""}" data-a="tab" data-v="up">Upcoming</button><button class="chip ${tab === "past" ? "on" : ""}" data-a="tab" data-v="past">Past</button></div>
+    ${l.map((b) => `<div class="card row"><div><b>${esc(b.gameName)}</b><small>on ${esc(b.stationName)} · ${b.players || 1} player(s)</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}<small>₹${b.amount}</small></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") || `<p class="mute">Nothing here yet.</p>`}
+    ${user ? "" : `<small>Booked as a guest earlier? Bookings show on this phone while you stay in this browser.</small>`}`;
   },
 
-  prof: () => `<h1>Profile</h1><div class="card">${user ? `<b>${esc(user.displayName || "")}</b><small>${esc(user.email)}</small>` : "You are not logged in."}</div>
-    ${user ? `<button class="ghost" data-a="out">Log out</button>` : `<button class="btn" data-a="login">Log in with Google</button>`}`,
+  prof: () => `${top("Profile")}<div class="card">${user && !user.isAnonymous ? `<b>${esc(user.displayName || "")}</b><small>${esc(user.email)}</small>` : `<b>Guest</b><small>Log in to keep your bookings on any device.</small>`}</div>
+    <h3>Your details (used for bookings)</h3>${details()}<p><button class="btn" data-a="save">Save details</button></p>
+    ${note ? `<p class="ok">${esc(note)}</p>` : ""}${err ? `<p class="msg">${esc(err)}</p>` : ""}
+    ${user && !user.isAnonymous ? `<button class="ghost" data-a="out">Log out</button>` : `<button class="btn" data-a="login">Log in with Google</button>${user ? `<p><button class="ghost bad" data-a="out">End guest session</button></p>` : ""}`}`,
 };
 
-function render() {
+function render(soft) {
+  if (soft && document.activeElement && /INPUT|SELECT/.test(document.activeElement.tagName) && $("app").contains(document.activeElement)) return;
   $("app").innerHTML = V[scr]();
-  const t = (n, i, l) => `<button class="${scr === n ? "on" : ""}" data-a="go" data-v="${n}"><i>${i}</i>${l}</button>`;
+  const t = (n, i, l) => `<button class="${scr === n ? "on" : ""}" data-a="tabnav" data-v="${n}"><i>${i}</i>${l}</button>`;
   if (scr === "book") {
-    const g = games.find((x) => x.id === gid), total = g ? Math.round(g.pricePerHour * dur / 60) : 0;
-    $("bar").innerHTML = `<div><div><small>Total</small><b style="font-size:1.4rem">₹${total}</b></div><button class="btn" data-a="pay" ${busy || !g || start == null ? "disabled" : ""}>${busy ? "Please wait…" : user ? "Confirm Booking" : "Log in to book"}</button></div>`;
-  } else $("bar").innerHTML = `<div class="nav" style="max-width:480px;margin:0 auto">${t("home", "🏠", "Home")}${t("mine", "📅", "Bookings")}${t("prof", "👤", "Profile")}</div>`;
+    const g = game(), n = sel.length, total = Math.round(rate(g, n || 1) * n);
+    $("bar").innerHTML = `<div><div><small>Total</small><b style="font-size:1.4rem">₹${total}</b></div><button class="btn" data-a="pay" ${busy || !n ? "disabled" : ""}>${busy ? "Please wait…" : "Confirm Booking"}</button></div>`;
+  } else if (scr === "done") $("bar").innerHTML = "";
+  else $("bar").innerHTML = `<div class="nav" style="max-width:480px;margin:0 auto">${t("home", "🏠", "Home")}${t("mine", "📅", "Bookings")}${t("prof", "👤", "Profile")}</div>`;
 }
 
+const saveUser = async () => { if (!auth.currentUser) await guest();
+  const name = form.name.trim(), phone = form.phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
+  if (name.length < 2 || !/^\d{10}$/.test(phone)) throw new Error("Enter your name and a 10-digit mobile number.");
+  await fs.setDoc(fs.doc(db, "users", auth.currentUser.uid), { name, phone }, { merge: true }); return { name, phone }; };
+
 const A = {
-  go: (v) => { scr = v; err = ""; render(); scrollTo(0, 0); },
-  st: (v) => { sid = v; gid = gamesOf(v)[0]?.id; start = null; err = ""; scr = "book"; render(); scrollTo(0, 0); },
-  g: (v) => { gid = v; render(); },
-  s: (v) => { start = +v; render(); },
+  back: () => R.back(),
+  game: (v) => { gid = v; sel = []; players = 1; R.go("book", { gid: v }); },
+  cat: (v) => { cat = v; render(); },
   tab: (v) => { tab = v; render(); },
-  login: () => login(), out: () => signOut(auth),
+  tabnav: (v) => { if (v === scr) return; const tabs = ["home", "mine", "prof"];
+    if (v === "home") return (history.state?.d || 0) > 0 ? history.back() : R.go("home", {}, true);
+    R.go(v, {}, tabs.includes(scr) && scr !== "home"); },
+  pl: (v) => { const mx = game().maxPlayers || 4; players = Math.min(mx, Math.max(1, players + +v)); render(); },
+  pick: (v) => { const m = +v; err = "";
+    if (sel.includes(m)) sel = (m === sel[0] || m === sel[sel.length - 1]) ? sel.filter((x) => x !== m) : [m];
+    else if (sel.length && (m === sel[sel.length - 1] + 30 || m === sel[0] - 30)) { if (sel.length >= 8) err = "Maximum 4 hours per booking."; else sel = [...sel, m].sort((a, b) => a - b); }
+    else sel = [m];
+    render(); },
+  login: async () => { try { await login(); } catch (e) { err = e.message; } render(); },
+  out: () => { if (confirm("Are you sure you want to log out?")) signOut(auth); },
+  save: async () => { err = ""; note = ""; try { await saveUser(); note = "Details saved."; } catch (e) { err = e.message; } render(); },
   pay: async () => {
-    if (!user) return login();
+    const g = game(), n = sel.length; if (!n) return;
     busy = true; err = ""; render();
     try {
-      const { data: o } = await fn("createOrder")({ stationId: sid, gameId: gid, date, start, duration: dur });
-      const s = stations.find((x) => x.id === sid), g = games.find((x) => x.id === gid), snap = { station: s.name, game: g.name, date, start, dur, amount: Math.round(o.amount / 100) };
+      const { name, phone } = await saveUser();
+      const { data: o } = await fn("createOrder")({ gameId: gid, date, start: sel[0], duration: n * 30, players, name, phone });
+      const snap = { game: g.name, station: stOf(g).name, date, start: sel[0], dur: n * 30, players, amount: Math.round(o.amount / 100) };
       new Razorpay({ key: o.keyId, amount: o.amount, currency: "INR", order_id: o.orderId, name: "GameCafe",
-        prefill: { name: user.displayName, email: user.email },
-        handler: async (r) => { try { await fn("verifyPayment")({ bookingId: o.bookingId, ...r }); last = snap; start = null; scr = "done"; }
-          catch (e) { err = e.message; } busy = false; render(); },
+        prefill: { name, contact: phone, email: auth.currentUser.email || "" },
+        handler: async (r) => { try { await fn("verifyPayment")({ bookingId: o.bookingId, ...r }); last = snap; sel = []; players = 1; busy = false; R.go("done", {}, true); }
+          catch (e) { err = e.message; busy = false; render(); } },
         modal: { ondismiss: () => { busy = false; render(); } } }).open();
     } catch (e) { err = e.message; busy = false; render(); }
   },
 };
-document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t) A[t.dataset.a](t.dataset.v); });
-document.addEventListener("change", (e) => {
-  if (e.target.id === "dt") { date = e.target.value || ist().date; start = null; watch(); }
-  if (e.target.id === "du") { dur = +e.target.value; if (start != null && blocked(start)) start = null; render(); }
-});
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t && !t.disabled) A[t.dataset.a](t.dataset.v); });
+document.addEventListener("input", (e) => { const i = e.target.id;
+  if (i === "nm") form.name = e.target.value; if (i === "ph") form.phone = e.target.value;
+  if (i === "q") { q = e.target.value; $("list").innerHTML = list(); } });
+document.addEventListener("change", (e) => { const i = e.target.id, v = e.target.value;
+  if (i === "dt") { date = v || ist().date; sel = []; watch(); render(); }
+  if (i === "cs") { cons = v; render(); } if (i === "so") { sort = v; render(); } });
 </script></body></html>
