@@ -8,7 +8,7 @@ import { auth, db, fn, login, guest, signOut, onAuthStateChanged, fs, OPEN, CLOS
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
 let user, stations = [], games = [], cats = [], mine = [], taken = {}, scr = "home", gid = null, date = ist().date, sel = [], players = 1;
-let q = "", cat = "all", cons = "all", sort = "def", tab = "up", busy = false, err = "", note = "", last = null, form = { name: "", phone: "" }, unSlots, unMine;
+let q = "", cat = "all", cons = "all", sort = "def", tab = "up", busy = false, err = "", note = "", last = null, form = { name: "", phone: "" }, unSlots, unMine, mineDate = "";
 const R = router(show);
 const game = () => games.find((x) => x.id === gid), stOf = (g) => stations.find((s) => s.id === g.stationId);
 const sq = (g) => g.imageUrl ? `<img class="sq" src="${esc(g.imageUrl)}" alt="" loading="lazy">` : `<div class="sq">🎮</div>`;
@@ -70,7 +70,7 @@ const V = {
     <h3>Players (come with friends or family)</h3><div class="pl"><button class="ghost" data-a="pl" data-v="-1">−</button><b>${players}</b><button class="ghost" data-a="pl" data-v="1">+</button><small>Up to ${max} players</small></div>
     <h3>Select time slots (30 min each)</h3><small style="margin-bottom:8px">Tap one slot, or tap next slots to play longer. Booking closes 30 min before start.</small>
     <div class="slots">${slots}</div>
-    ${n ? `<p class="or"><b>${fmtT(sel[0])} – ${fmtT(sel[n - 1] + 30)}</b> · ${fmtD(n * 30)} · ₹${per} per 30 min</p>` : ""}
+    ${n ? `<p class="or"><b>${fmtT(sel[0])} – ${fmtT(sel[n - 1] + 30)}</b> · ${fmtD(n * 30)} · ₹${per} per 30 min (${players} player(s))</p>` : ""}
     <h3>Your details</h3>${details()}<small>Saved for next time. No login needed.</small>
     ${err ? `<p class="msg">${esc(err)}</p>` : ""}`;
   },
@@ -83,8 +83,8 @@ const V = {
   mine: () => {
     const t = ist(), up = (b) => b.status === "confirmed" && (b.date > t.date || (b.date === t.date && b.start + b.duration > t.min));
     const k = (b) => b.date + String(b.start).padStart(4, "0");
-    const l = mine.filter((b) => (tab === "up") === up(b)).sort((a, b) => (tab === "up" ? 1 : -1) * k(a).localeCompare(k(b)));
-    return `${top("My Bookings")}<div class="chips"><button class="chip ${tab === "up" ? "on" : ""}" data-a="tab" data-v="up">Upcoming</button><button class="chip ${tab === "past" ? "on" : ""}" data-a="tab" data-v="past">Past</button></div>
+    const l = mine.filter((b) => ((tab === "up") === up(b)) && (!mineDate || b.date === mineDate)).sort((a, b) => (tab === "up" ? 1 : -1) * k(a).localeCompare(k(b)));
+    return `${top("My Bookings")}<div class="chips"><button class="chip ${tab === "up" ? "on" : ""}" data-a="tab" data-v="up">Upcoming</button><button class="chip ${tab === "past" ? "on" : ""}" data-a="tab" data-v="past">Past</button></div><h3>Filter by date</h3><div class="rows"><input type="date" id="mineDate" value="${mineDate}"><button class="ghost" data-a="clearMineDate">Clear date</button></div>
     ${l.map((b) => `<div class="card row"><div><b>${esc(b.gameName)}</b><small>on ${esc(b.stationName)} · ${b.players || 1} player(s)</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}<small>₹${b.amount}</small></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") || `<p class="mute">Nothing here yet.</p>`}
     ${user ? "" : `<small>Booked as a guest earlier? Bookings show on this phone while you stay in this browser.</small>`}`;
   },
@@ -100,7 +100,7 @@ function render(soft) {
   $("app").innerHTML = V[scr]();
   const t = (n, i, l) => `<button class="${scr === n ? "on" : ""}" data-a="tabnav" data-v="${n}"><i>${i}</i>${l}</button>`;
   if (scr === "book") {
-    const g = game(), n = sel.length, total = Math.round(rate(g, n || 1) * n);
+    const g = game(), n = sel.length, total = Math.round(rate(g, n || 1) * n * players);
     $("bar").innerHTML = `<div><div><small>Total</small><b style="font-size:1.4rem">₹${total}</b></div><button class="btn" data-a="pay" ${busy || !n ? "disabled" : ""}>${busy ? "Please wait…" : "Confirm Booking"}</button></div>`;
   } else if (scr === "done") $("bar").innerHTML = "";
   else $("bar").innerHTML = `<div class="nav" style="max-width:480px;margin:0 auto">${t("home", "🏠", "Home")}${t("mine", "📅", "Bookings")}${t("prof", "👤", "Profile")}</div>`;
@@ -116,6 +116,7 @@ const A = {
   game: (v) => { gid = v; sel = []; players = 1; R.go("book", { gid: v }); },
   cat: (v) => { cat = v; render(); },
   tab: (v) => { tab = v; render(); },
+  clearMineDate: () => { mineDate = ""; render(); },
   tabnav: (v) => { if (v === scr) return; const tabs = ["home", "mine", "prof"];
     if (v === "home") return (history.state?.d || 0) > 0 ? history.back() : R.go("home", {}, true);
     R.go(v, {}, tabs.includes(scr) && scr !== "home"); },
@@ -130,6 +131,8 @@ const A = {
   save: async () => { err = ""; note = ""; try { await saveUser(); note = "Details saved."; } catch (e) { err = e.message; } render(); },
   pay: async () => {
     const g = game(), n = sel.length; if (!n) return;
+    if (form.name.trim().length < 2) { const nm = prompt("Please enter your name:", form.name || ""); if (nm === null) return; form.name = nm.trim(); }
+    if (!/^\d{10}$/.test(form.phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, ""))) { const ph = prompt("Please enter your 10-digit mobile number:", form.phone || ""); if (ph === null) return; form.phone = ph; }
     busy = true; err = ""; render();
     try {
       const { name, phone } = await saveUser();
@@ -149,5 +152,6 @@ document.addEventListener("input", (e) => { const i = e.target.id;
   if (i === "q") { q = e.target.value; $("list").innerHTML = list(); } });
 document.addEventListener("change", (e) => { const i = e.target.id, v = e.target.value;
   if (i === "dt") { date = v || ist().date; sel = []; watch(); render(); }
+   if (i === "mineDate") { mineDate = v; render(); }
   if (i === "cs") { cons = v; render(); } if (i === "so") { sort = v; render(); } });
 </script></body></html>

@@ -7,7 +7,7 @@ import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmtT, fmtD, ist, 
 import { GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
-let scr = "home", eid = null, flt = "all", stations = [], games = [], cats = [], bookings = [], ready = false;
+let scr = "home", eid = null, flt = "all", stations = [], games = [], cats = [], bookings = [], ready = false, bkDate = "", gameQ = "", gameStation = "all", gameCat = "all", dashFrom = "", dashTo = "", dashPreset = "all";
 const R = router(show);
 function show(s) { scr = s.scr; eid = s.eid || null; render(); scrollTo(0, 0); }
 
@@ -30,19 +30,21 @@ const stName = (id) => esc(stations.find((s) => s.id === id)?.name || "?");
 
 const V = {
   home: () => { const t = ist(), c = bookings.filter((b) => b.status === "confirmed");
-    const live = (b) => b.date === t.date && b.start <= t.min && t.min < b.start + b.duration;
-    return `<div class="grid"><div class="card"><small>Total bookings</small><div class="stat">${c.length}</div></div><div class="card"><small>Revenue</small><div class="stat">₹${c.reduce((s, b) => s + b.amount, 0)}</div></div>
-    <div class="card"><small>Today's bookings</small><div class="stat">${c.filter((b) => b.date === t.date).length}</div></div><div class="card"><small>Active sessions</small><div class="stat">${c.filter(live).length}</div></div></div>
-    <h2>Manage</h2><div class="grid">${[["bk", "📅", "Bookings"], ["gm", "🎮", "Games & rates"], ["ct", "🏷️", "Categories"], ["stn", "🕹️", "Stations"]].map(([k, i, l]) => `<button class="card" data-a="go" data-v="${k}"><span class="ic">${i}</span><b>${l}</b></button>`).join("")}</div>`; },
+    const setRange = () => { if (dashPreset === "today") return [t.date,t.date]; if (dashPreset === "yesterday") { const d=new Date(t.date+"T00:00:00"); d.setDate(d.getDate()-1); const x=d.toISOString().slice(0,10); return [x,x]; } if (dashPreset === "7") { const d=new Date(t.date+"T00:00:00"); d.setDate(d.getDate()-6); return [d.toISOString().slice(0,10),t.date]; } if (dashPreset === "30") { const d=new Date(t.date+"T00:00:00"); d.setDate(d.getDate()-29); return [d.toISOString().slice(0,10),t.date]; } return [dashFrom,dashTo]; };
+    const [from,to]=setRange(), filtered=c.filter(b=>(!from||b.date>=from)&&(!to||b.date<=to)), live=(b)=>b.date===t.date&&b.start<=t.min&&t.min<b.start+b.duration;
+    return `<h2>Dashboard overview</h2><div class="chips">${[["all","All time"],["today","Today"],["yesterday","Yesterday"],["7","Last 7 days"],["30","Last 30 days"]].map(([v,l])=>`<button class="chip ${dashPreset===v?"on":""}" data-a="dashPreset" data-v="${v}">${l}</button>`).join("")}</div><div class="rows"><label>From<input type="date" id="dashFrom" value="${from||""}"></label><label>To<input type="date" id="dashTo" value="${to||""}"></label><button class="ghost" data-a="dashCustom">Apply</button></div>
+    <div class="grid"><div class="card"><small>Bookings (filtered)</small><div class="stat">${filtered.length}</div></div><div class="card"><small>Revenue (filtered)</small><div class="stat">₹${filtered.reduce((s,b)=>s+b.amount,0)}</div></div><div class="card"><small>Today's bookings</small><div class="stat">${c.filter(b=>b.date===t.date).length}</div></div><div class="card"><small>Active sessions now</small><div class="stat">${c.filter(live).length}</div></div></div>
+    <h2>Filtered booking details</h2>${filtered.slice().sort((a,b)=>(b.date+String(b.start).padStart(4,"0")).localeCompare(a.date+String(a.start).padStart(4,"0"))).map(b=>`<div class="card row"><div><b>${esc(b.customerName||b.userName||b.userEmail||"Customer")}</b><small>${esc(b.gameName)} · ${esc(b.stationName)} · ${b.players||1} player(s)</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start+b.duration)}<small>₹${b.amount}</small></div><span class="tag ${b.status}">${b.status}</span></div>`).join("")||`<p class="mute">No bookings in this range.</p>`}
+    <h2>Manage</h2><div class="grid">${[["bk","📅","Bookings"],["gm","🎮","Games & rates"],["ct","🏷️","Categories"],["stn","🕹️","Stations"]].map(([k,i,l])=>`<button class="card" data-a="go" data-v="${k}"><span class="ic">${i}</span><b>${l}</b></button>`).join("")}</div>`; },
 
   bk: () => { const t = ist(), done = (b) => b.date < t.date || (b.date === t.date && b.start + b.duration <= t.min), k = (b) => b.date + String(b.start).padStart(4, "0");
-    const l = bookings.filter((b) => flt === "all" || (flt === "up" ? b.status === "confirmed" && !done(b) : b.status === "confirmed" && done(b))).sort((a, b) => k(b).localeCompare(k(a)));
-    return `<div class="chips">${[["all", "All"], ["up", "Upcoming"], ["done", "Completed"]].map(([x, y]) => `<button class="chip ${flt === x ? "on" : ""}" data-a="flt" data-v="${x}">${y}</button>`).join("")}</div>
-    ${l.map((b) => `<div class="card row"><div><b>${esc(b.customerName || b.userName || b.userEmail)}</b> ${b.phone ? `<a href="tel:${esc(b.phone)}" style="color:var(--or)">${esc(b.phone)}</a>` : ""}
+    const l = bookings.filter((b) => (flt === "all" || (flt === "up" ? b.status === "confirmed" && !done(b) : flt === "done" ? b.status === "confirmed" && done(b) : b.status === "confirmed")) && (!bkDate || b.date === bkDate)).sort((a, b) => k(b).localeCompare(k(a)));
+    return `<div class="chips">${[["all", "All"], ["up", "Upcoming"], ["done", "Completed"], ["today","Today"], ["yesterday","Yesterday"]].map(([x, y]) => `<button class="chip ${flt === x ? "on" : ""}" data-a="flt" data-v="${x}">${y}</button>`).join("")}</div>
+    <div class="rows"><input type="date" id="bkDate" value="${bkDate}"><button class="ghost" data-a="clearBkDate">Clear date</button></div>${l.map((b) => `<div class="card row"><div><b>${esc(b.customerName || b.userName || b.userEmail)}</b> ${b.phone ? `<a href="tel:${esc(b.phone)}" style="color:var(--or)">${esc(b.phone)}</a>` : ""}
       <small>${esc(b.gameName)} on ${esc(b.stationName)} · ${b.players || 1} player(s) · ${fmtD(b.duration)} · ₹${b.amount}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}</div>
       <div style="text-align:right"><span class="tag ${b.status}">${b.status}</span>${["confirmed", "conflict"].includes(b.status) && !done(b) ? `<br><button class="ghost bad" style="margin-top:6px" data-a="cancel" data-v="${b.id}">Cancel + refund</button>` : ""}</div></div>`).join("") || `<p class="mute">No bookings.</p>`}`; },
 
-  gm: () => `<button class="btn" data-a="ng">+ Add game</button><p></p>${games.map((g) => `<div class="card row"><div class="rows" style="flex-wrap:nowrap;gap:12px;align-items:center"><div class="thumb">${img(g)}</div><div><b>${esc(g.name)}${g.active === false ? " (off)" : ""}</b><small>on ${stName(g.stationId)} · ${esc(cats.find((c) => c.id === g.categoryId)?.name || "No category")}</small><small>₹${rate(g, 1)} per 30 min</small></div></div>
+  gm: () => `<button class="btn" data-a="ng">+ Add game</button><p></p><div class="rows"><input id="gameQ" placeholder="Filter games by name" value="${esc(gameQ)}"><select id="gameStation"><option value="all">All stations</option>${stations.map(s=>`<option value="${s.id}" ${gameStation===s.id?"selected":""}>${esc(s.name)}</option>`).join("")}</select><select id="gameCat"><option value="all">All categories</option>${cats.map(c=>`<option value="${c.id}" ${gameCat===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div><p></p>${games.filter(g=>(!gameQ||g.name.toLowerCase().includes(gameQ.toLowerCase()))&&(gameStation==="all"||g.stationId===gameStation)&&(gameCat==="all"||g.categoryId===gameCat)).map((g) => `<div class="card row"><div class="rows" style="flex-wrap:nowrap;gap:12px;align-items:center"><div class="thumb">${img(g)}</div><div><b>${esc(g.name)}${g.active === false ? " (off)" : ""}</b><small>on ${stName(g.stationId)} · ${esc(cats.find((c) => c.id === g.categoryId)?.name || "No category")}</small><small>₹${rate(g, 1)} per 30 min</small></div></div>
     <div><button class="ghost" data-a="eg" data-v="${g.id}">Edit</button> <button class="ghost" data-a="tg" data-v="${g.id}">${g.active === false ? "Enable" : "Disable"}</button></div></div>`).join("") || `<p class="mute">No games yet.</p>`}`,
 
   gf: () => { const g = games.find((x) => x.id === eid) || {}, rs = g.rates?.length ? g.rates : [{ slots: 1, price: g.pricePerHour ? g.pricePerHour / 2 : "" }];
@@ -59,12 +61,15 @@ const V = {
     ${cats.map((c) => `<div class="card row"><b>${esc(c.name)}</b><button class="ghost bad" data-a="delc" data-v="${c.id}">Delete</button></div>`).join("") || `<p class="mute">No categories yet.</p>`}`,
 
   stn: () => `<div class="card rows"><input id="sn" placeholder="New console / station, e.g. PS5-02"><button class="btn sm" data-a="adds">Add</button></div>
-    ${stations.map((s) => `<div class="card row"><b>${esc(s.name)}${s.active === false ? " (off)" : ""}</b><button class="ghost" data-a="tst" data-v="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("") || `<p class="mute">No stations yet.</p>`}`,
+    ${stations.map((s) => `<div class="card row"><b>${esc(s.name)}${s.active === false ? " (off)" : ""}</b><button class="ghost" data-a="tst" data-v="${s.id}">${s.active === false ? "Enable" : "Disable"}</button> <button class="ghost bad" data-a="dels" data-v="${s.id}">Delete</button></div>`).join("") || `<p class="mute">No stations yet.</p>`}`,
 };
 function render() { if (!ready) return; $("app").innerHTML = top() + (V[scr] || V.home)(); }
 
 const A = {
-  login: async () => { try { await signInWithPopup(auth, new GoogleAuthProvider()); } catch (e) { alert("Login failed: " + e.message); } }, back: () => R.back(), go: (v) => R.go(v), ng: () => R.go("gf"), eg: (v) => R.go("gf", { eid: v }), flt: (v) => { flt = v; render(); },
+  login: async () => { try { await signInWithPopup(auth, new GoogleAuthProvider()); } catch (e) { alert("Login failed: " + e.message); } }, back: () => R.back(), go: (v) => R.go(v), ng: () => R.go("gf"), eg: (v) => R.go("gf", { eid: v }), flt: (v) => { flt = v; if(v==="today") bkDate=ist().date; else if(v==="yesterday"){const d=new Date(ist().date+"T00:00:00");d.setDate(d.getDate()-1);bkDate=d.toISOString().slice(0,10);} else bkDate=""; render(); },
+  clearBkDate:()=>{bkDate="";render();},
+  dashPreset:(v)=>{dashPreset=v;dashFrom="";dashTo="";render();}, dashCustom:()=>{dashPreset="custom";dashFrom=$("dashFrom").value;dashTo=$("dashTo").value;render();},
+  dels:async(v)=>{const s=stations.find(x=>x.id===v);if(confirm(`Permanently delete station ${s?.name||""}? Existing booking records will remain.`))await fs.deleteDoc(fs.doc(db,"stations",v));},
   out: () => { if (confirm("Are you sure you want to log out?")) signOut(auth); },
   cancel: async (v) => { if (!confirm("Cancel this booking and refund the customer?")) return;
     try { const { data } = await fn("adminCancel")({ bookingId: v }); alert(data.refunded ? "Cancelled and refunded." : "Cancelled. Refund not done automatically, check Razorpay."); } catch (e) { alert(e.message); } },
@@ -86,5 +91,7 @@ const A = {
   delc: async (v) => { if (confirm("Delete this category? Its games will become uncategorised.")) await fs.deleteDoc(fs.doc(db, "categories", v)); },
   adds: async () => { const n = $("sn").value.trim(); if (n) await fs.addDoc(fs.collection(db, "stations"), { name: n, active: true }); },
 };
+document.addEventListener("input",e=>{if(e.target.id==="gameQ"){gameQ=e.target.value;const pos=e.target.selectionStart;render();const qel=$("gameQ");if(qel){qel.focus();qel.setSelectionRange(pos,pos);}} });
+document.addEventListener("change",e=>{if(e.target.id==="bkDate"){bkDate=e.target.value;render();}if(e.target.id==="gameStation"){gameStation=e.target.value;render();}if(e.target.id==="gameCat"){gameCat=e.target.value;render();}if(e.target.id==="dashFrom")dashFrom=e.target.value;if(e.target.id==="dashTo")dashTo=e.target.value;});
 document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t && !t.disabled) A[t.dataset.a](t.dataset.v, t); });
 </script></body></html>
