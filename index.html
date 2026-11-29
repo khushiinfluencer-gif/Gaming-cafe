@@ -1,91 +1,113 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Book a gaming slot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>GameCafe</title>
 <style id="s"></style></head><body>
-<header><h1>Book a gaming slot</h1><div id="auth"></div></header>
-<main id="app"></main>
+<main id="app"></main><div class="bar" id="bar"></div>
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script type="module">
-import { auth, db, fn, login, signOut, onAuthStateChanged, fs, OPEN, CLOSE, fmt, css } from "./firebase.js";
+import { auth, db, fn, login, signOut, onAuthStateChanged, fs, OPEN, CLOSE, fmtT, fmtD, ist, esc, css } from "./firebase.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
-let user, stations = [], stationId, date = new Date().toISOString().slice(0, 10), picked = new Set(), taken = {}, unsub;
+let user, stations = [], games = [], sid, gid, date = ist().date, dur = 60, start = null, taken = {}, mine = [];
+let scr = "home", tab = "up", busy = false, err = "", last = null, unSlots, unMine;
 
 onAuthStateChanged(auth, (u) => {
-  user = u;
-  $("auth").innerHTML = u ? `<span class="mute">${u.displayName || u.email}</span> <button class="ghost" id="out">Log out</button>`
-                          : `<button id="in">Log in with Google</button>`;
-  (u ? $("out") : $("in")).onclick = () => (u ? signOut(auth) : login());
-  render(); if (u) watchMine();
+  user = u; unMine && unMine(); mine = [];
+  if (u) unMine = fs.onSnapshot(fs.query(fs.collection(db, "bookings"), fs.where("uid", "==", u.uid)), (s) => {
+    mine = s.docs.map((d) => d.data()).filter((b) => b.status !== "failed" && b.start != null); render(); });
+  render();
 });
+fs.onSnapshot(fs.collection(db, "stations"), (s) => { stations = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false); render(); });
+fs.onSnapshot(fs.collection(db, "games"), (s) => { games = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false); render(); });
 
-fs.onSnapshot(fs.collection(db, "stations"), (s) => {
-  stations = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.active !== false);
-  if (!stationId && stations.length) stationId = stations[0].id;
-  render(); watchSlots();
-});
-
-function watchSlots() {
-  unsub && unsub();
-  unsub = fs.onSnapshot(fs.query(fs.collection(db, "slots"), fs.where("date", "==", date)), (s) => {
+function watch() {
+  unSlots && unSlots();
+  unSlots = fs.onSnapshot(fs.query(fs.collection(db, "slots"), fs.where("date", "==", date)), (s) => {
     taken = {}; const now = Date.now();
-    s.docs.forEach((d) => { const v = d.data();
-      if (v.status === "confirmed" || v.holdUntil > now) taken[`${v.stationId}_${v.hour}`] = 1; });
+    s.docs.forEach((d) => { const v = d.data(); if (v.status === "confirmed" || v.holdUntil > now) taken[`${v.stationId}_${v.startMin}`] = 1; });
+    if (start != null && blocked(start)) start = null;
     render();
   });
 }
+watch();
+
+const blocked = (m) => {
+  const t = ist(); if (date === t.date && m <= t.min) return true;
+  for (let k = m; k < m + dur; k += 30) if (taken[`${sid}_${k}`]) return true;
+  return false;
+};
+const pic = (s) => s.imageUrl ? `<img src="${esc(s.imageUrl)}" alt="">` : `<span class="ic">${esc(s.icon || "🎮")}</span>`;
+const gamesOf = (id) => games.filter((g) => g.stationId === id);
+
+const V = {
+  home: () => `<h1>Level Up<br><span>Your Fun!</span></h1><p class="mute">Book your gaming station now</p>
+    <h2>Our Stations</h2>${stations.length ? `<div class="grid">${stations.map((s) => { const p = gamesOf(s.id).map((g) => g.pricePerHour);
+      return `<button class="card st" data-a="st" data-v="${s.id}">${pic(s)}<b>${esc(s.name)}</b><small>${p.length ? "from ₹" + Math.min(...p) + "/hr" : "No games yet"}</small></button>`; }).join("")}</div>` : `<p class="mute">Loading stations…</p>`}
+    <h2>Why choose us?</h2><div class="grid"><div class="card"><b>⚡ Instant booking</b></div><div class="card"><b>🔒 Secure payments</b></div></div>`,
+
+  book: () => {
+    const s = stations.find((x) => x.id === sid); if (!s) return "";
+    const gs = gamesOf(sid), g = gs.find((x) => x.id === gid), total = g ? Math.round(g.pricePerHour * dur / 60) : 0;
+    let slots = ""; for (let m = OPEN; m + dur <= CLOSE; m += 30)
+      slots += `<button class="slot ${start === m ? "on" : ""}" data-a="s" data-v="${m}" ${blocked(m) ? "disabled" : ""}>${fmtT(m)}<small>to ${fmtT(m + dur)}</small></button>`;
+    return `<div class="top"><button class="ghost" data-a="go" data-v="home">← Back</button><b>Book Your Session</b><span></span></div>
+    <div class="card row"><div><b style="font-size:1.3rem">${esc(s.name)}</b><small>Pick a game to play</small></div>${pic(s)}</div>
+    <h3>Choose game</h3>${gs.length ? gs.map((x) => `<button class="game ${x.id === gid ? "on" : ""}" data-a="g" data-v="${x.id}"><b>${esc(x.name)}</b><small>on ${esc(s.name)} · ₹${x.pricePerHour}/hr</small></button>`).join("") : `<p class="mute">No games added for this station yet.</p>`}
+    <div class="rows"><div><h3>Date</h3><input type="date" id="dt" value="${date}" min="${ist().date}"></div>
+    <div><h3>Duration</h3><select id="du">${[30, 60, 90, 120, 180].map((d) => `<option value="${d}" ${d === dur ? "selected" : ""}>${fmtD(d)}</option>`).join("")}</select></div></div>
+    <h3>Select time slot</h3><div class="slots">${slots || '<p class="mute">Too long for one day.</p>'}</div>
+    ${err ? `<p class="msg">${esc(err)}</p>` : ""}`;
+  },
+
+  done: () => `<div class="center"><div class="check">✓</div><h1>Booking <span>Confirmed!</span></h1><p class="mute">Your gaming session is all set.</p></div>
+    <div class="card"><b>${esc(last.game)}</b> <small>on ${esc(last.station)}</small><hr style="border:0;border-top:1px solid var(--line)">
+    ${last.date} · ${fmtT(last.start)} – ${fmtT(last.start + last.dur)}<br>Paid ₹${last.amount}</div>
+    <button class="btn" data-a="go" data-v="mine">View My Bookings</button><p class="center"><button class="ghost" data-a="go" data-v="home">Back to Home</button></p>`,
+
+  mine: () => {
+    if (!user) return `<h1>My <span>Bookings</span></h1><button class="btn" data-a="login">Log in to see bookings</button>`;
+    const t = ist(), up = (b) => b.status === "confirmed" && (b.date > t.date || (b.date === t.date && b.start + b.duration > t.min));
+    const list = mine.filter((b) => (tab === "up") === up(b)).sort((a, b) => (tab === "up" ? 1 : -1) * ((a.date + String(a.start).padStart(4, "0")).localeCompare(b.date + String(b.start).padStart(4, "0"))));
+    return `<div class="top"><b style="font-size:1.4rem">My Bookings</b></div><div class="chips"><button class="chip ${tab === "up" ? "on" : ""}" data-a="tab" data-v="up">Upcoming</button><button class="chip ${tab === "past" ? "on" : ""}" data-a="tab" data-v="past">Past</button></div>
+    ${list.map((b) => `<div class="card row"><div><b>${esc(b.gameName)}</b><small>on ${esc(b.stationName)}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}<small>₹${b.amount}</small></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") || `<p class="mute">Nothing here yet.</p>`}`;
+  },
+
+  prof: () => `<h1>Profile</h1><div class="card">${user ? `<b>${esc(user.displayName || "")}</b><small>${esc(user.email)}</small>` : "You are not logged in."}</div>
+    ${user ? `<button class="ghost" data-a="out">Log out</button>` : `<button class="btn" data-a="login">Log in with Google</button>`}`,
+};
 
 function render() {
-  const st = stations.find((s) => s.id === stationId);
-  if (!stations.length) { $("app").innerHTML = `<p class="mute">No stations yet. Check back soon.</p>`; return; }
-  let slots = "";
-  for (let h = OPEN; h < CLOSE; h++) {
-    const t = taken[`${stationId}_${h}`] || (date === new Date().toISOString().slice(0, 10) && h <= new Date().getHours());
-    slots += `<button class="slot ${picked.has(h) ? "on" : ""}" data-h="${h}" ${t ? "disabled" : ""}>${fmt(h)}</button>`;
-  }
-  const total = st ? st.pricePerHour * picked.size : 0;
-  $("app").innerHTML = `
-  <div class="panel"><div class="row">
-    <label>Station <select id="st">${stations.map((s) => `<option value="${s.id}" ${s.id === stationId ? "selected" : ""}>${s.name} · ₹${s.pricePerHour}/hr</option>`).join("")}</select></label>
-    <label>Date <input type="date" id="dt" value="${date}" min="${new Date().toISOString().slice(0, 10)}"></label></div>
-    <div class="slots">${slots}</div></div>
-  <div class="panel row" style="justify-content:space-between"><div><h2>₹${total}</h2><span class="mute">${picked.size} hour(s) selected</span></div>
-    <button id="pay" ${picked.size ? "" : "disabled"}>${user ? "Pay and book" : "Log in to book"}</button></div>
-  <p class="msg" id="msg"></p><div id="mine"></div>`;
-  $("st").onchange = (e) => { stationId = e.target.value; picked.clear(); render(); };
-  $("dt").onchange = (e) => { date = e.target.value; picked.clear(); watchSlots(); render(); };
-  document.querySelectorAll(".slot").forEach((b) => b.onclick = () => {
-    const h = +b.dataset.h; picked.has(h) ? picked.delete(h) : picked.add(h); render(); });
-  $("pay").onclick = pay; paintMine();
+  $("app").innerHTML = V[scr]();
+  const t = (n, i, l) => `<button class="${scr === n ? "on" : ""}" data-a="go" data-v="${n}"><i>${i}</i>${l}</button>`;
+  if (scr === "book") {
+    const g = games.find((x) => x.id === gid), total = g ? Math.round(g.pricePerHour * dur / 60) : 0;
+    $("bar").innerHTML = `<div><div><small>Total</small><b style="font-size:1.4rem">₹${total}</b></div><button class="btn" data-a="pay" ${busy || !g || start == null ? "disabled" : ""}>${busy ? "Please wait…" : user ? "Confirm Booking" : "Log in to book"}</button></div>`;
+  } else $("bar").innerHTML = `<div class="nav" style="max-width:480px;margin:0 auto">${t("home", "🏠", "Home")}${t("mine", "📅", "Bookings")}${t("prof", "👤", "Profile")}</div>`;
 }
 
-async function pay() {
-  if (!user) return login();
-  $("pay").disabled = true; $("msg").textContent = "";
-  try {
-    const { data: o } = await fn("createOrder")({ stationId, date, hours: [...picked] });
-    new Razorpay({
-      key: o.keyId, amount: o.amount, currency: "INR", order_id: o.orderId, name: "Game Cafe",
-      prefill: { name: user.displayName, email: user.email },
-      handler: async (r) => {
-        await fn("verifyPayment")({ bookingId: o.bookingId, ...r });
-        picked.clear(); render(); $("msg").style.color = "var(--free)"; $("msg").textContent = "Booked! See you there.";
-      },
-      modal: { ondismiss: () => render() },
-    }).open();
-  } catch (e) { $("msg").textContent = e.message; $("pay").disabled = false; }
-}
-
-let mine = [];
-function watchMine() {
-  fs.onSnapshot(fs.query(fs.collection(db, "bookings"), fs.where("uid", "==", user.uid)), (s) => {
-    mine = s.docs.map((d) => d.data()).filter((b) => b.status !== "failed")
-      .sort((a, b) => (b.date + b.hours[0]).localeCompare(a.date + a.hours[0]));
-    paintMine();
-  });
-}
-function paintMine() {
-  const el = $("mine"); if (!el || !user) return;
-  el.innerHTML = mine.length ? `<h2>My bookings</h2>` + mine.map((b) =>
-    `<div class="panel row" style="justify-content:space-between"><div><b>${b.stationName}</b><br><span class="mute">${b.date} · ${b.hours.map(fmt).join(", ")} · ₹${b.amount}</span></div><span class="tag ${b.status}">${b.status}</span></div>`).join("") : "";
-}
+const A = {
+  go: (v) => { scr = v; err = ""; render(); scrollTo(0, 0); },
+  st: (v) => { sid = v; gid = gamesOf(v)[0]?.id; start = null; err = ""; scr = "book"; render(); scrollTo(0, 0); },
+  g: (v) => { gid = v; render(); },
+  s: (v) => { start = +v; render(); },
+  tab: (v) => { tab = v; render(); },
+  login: () => login(), out: () => signOut(auth),
+  pay: async () => {
+    if (!user) return login();
+    busy = true; err = ""; render();
+    try {
+      const { data: o } = await fn("createOrder")({ stationId: sid, gameId: gid, date, start, duration: dur });
+      const s = stations.find((x) => x.id === sid), g = games.find((x) => x.id === gid), snap = { station: s.name, game: g.name, date, start, dur, amount: Math.round(o.amount / 100) };
+      new Razorpay({ key: o.keyId, amount: o.amount, currency: "INR", order_id: o.orderId, name: "GameCafe",
+        prefill: { name: user.displayName, email: user.email },
+        handler: async (r) => { try { await fn("verifyPayment")({ bookingId: o.bookingId, ...r }); last = snap; start = null; scr = "done"; }
+          catch (e) { err = e.message; } busy = false; render(); },
+        modal: { ondismiss: () => { busy = false; render(); } } }).open();
+    } catch (e) { err = e.message; busy = false; render(); }
+  },
+};
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t) A[t.dataset.a](t.dataset.v); });
+document.addEventListener("change", (e) => {
+  if (e.target.id === "dt") { date = e.target.value || ist().date; start = null; watch(); }
+  if (e.target.id === "du") { dur = +e.target.value; if (start != null && blocked(start)) start = null; render(); }
+});
 </script></body></html>

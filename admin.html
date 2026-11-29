@@ -1,55 +1,62 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cafe admin</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>GameCafe Admin</title>
 <style id="s"></style></head><body>
-<header><h1>Cafe admin</h1><div id="auth"></div></header>
-<main id="app"></main>
+<main class="wide" id="app"></main>
 <script type="module">
-import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmt, css } from "./firebase.js";
+import { auth, db, fn, login, signOut, onAuthStateChanged, fs, fmtT, fmtD, ist, esc, css } from "./firebase.js";
 document.getElementById("s").textContent = css;
 const $ = (id) => document.getElementById(id);
-let date = new Date().toISOString().slice(0, 10), bookings = [], stations = [];
+let tab = "dash", flt = "all", stations = [], games = [], bookings = [], ready = false, msg = "";
 
 onAuthStateChanged(auth, async (u) => {
-  $("auth").innerHTML = u ? `<button class="ghost" id="out">Log out</button>` : "";
-  if (u) $("out").onclick = () => signOut(auth);
-  if (!u) { $("app").innerHTML = `<div class="panel"><h2>Admin login</h2><button id="in">Log in with Google</button></div>`; $("in").onclick = login; return; }
+  if (!u) { $("app").innerHTML = `<div class="card"><h2>Admin login</h2><button class="btn" id="in">Log in with Google</button></div>`; $("in").onclick = login; return; }
   const a = await fs.getDoc(fs.doc(db, "admins", u.uid));
-  if (!a.exists()) { $("app").innerHTML = `<div class="panel"><h2>Not an admin</h2><p class="mute">Your user ID is <code>${u.uid}</code>. Add it as a document in the <b>admins</b> collection in Firestore, then reload.</p></div>`; return; }
-  start();
+  if (!a.exists()) { $("app").innerHTML = `<div class="card"><h2>Not an admin</h2><p class="mute">Your user ID: <code>${esc(u.uid)}</code><br>Add it as a document ID in the <b>admins</b> collection in Firestore, then reload.</p></div>`; return; }
+  ready = true;
+  fs.onSnapshot(fs.collection(db, "bookings"), (s) => { bookings = s.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => b.start != null && b.status !== "failed"); if (tab !== "setup") render(); });
+  fs.onSnapshot(fs.collection(db, "stations"), (s) => { stations = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
+  fs.onSnapshot(fs.collection(db, "games"), (s) => { games = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
 });
 
-function start() {
-  fs.onSnapshot(fs.collection(db, "bookings"), (s) => {
-    bookings = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
-  fs.onSnapshot(fs.collection(db, "stations"), (s) => {
-    stations = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); });
+const key = (b) => b.date + String(b.start).padStart(4, "0");
+function render() {
+  if (!ready) return;
+  const t = ist(), conf = bookings.filter((b) => b.status === "confirmed");
+  const live = (b) => b.date === t.date && b.start <= t.min && t.min < b.start + b.duration;
+  const done = (b) => b.date < t.date || (b.date === t.date && b.start + b.duration <= t.min);
+  let body = "";
+  if (tab === "dash") body = `<div class="grid"><div class="card"><small>Total bookings</small><div class="stat">${conf.length}</div></div>
+    <div class="card"><small>Revenue</small><div class="stat">₹${conf.reduce((s, b) => s + b.amount, 0)}</div></div>
+    <div class="card"><small>Today's bookings</small><div class="stat">${conf.filter((b) => b.date === t.date).length}</div></div>
+    <div class="card"><small>Active sessions</small><div class="stat">${conf.filter(live).length}</div></div></div>`;
+  if (tab === "book") {
+    const list = bookings.filter((b) => flt === "all" || (flt === "up" ? b.status === "confirmed" && !done(b) : b.status === "confirmed" && done(b))).sort((a, b) => key(b).localeCompare(key(a)));
+    body = `<div class="chips">${[["all", "All"], ["up", "Upcoming"], ["done", "Completed"]].map(([k, l]) => `<button class="chip ${flt === k ? "on" : ""}" data-a="flt" data-v="${k}">${l}</button>`).join("")}</div>
+    ${list.map((b) => `<div class="card row"><div><b>${esc(b.userName || b.userEmail)}</b><small>${esc(b.gameName)} on ${esc(b.stationName)} · ${fmtD(b.duration)} · ₹${b.amount}</small>${b.date} · ${fmtT(b.start)} – ${fmtT(b.start + b.duration)}</div>
+      <div style="text-align:right"><span class="tag ${b.status}">${b.status}</span>${["confirmed", "conflict"].includes(b.status) && !done(b) ? `<br><button class="ghost bad" style="margin-top:6px" data-a="cancel" data-v="${b.id}">Cancel + refund</button>` : ""}</div></div>`).join("") || `<p class="mute">No bookings.</p>`}`;
+  }
+  if (tab === "setup") body = `${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h2>Stations / consoles</h2>
+    ${stations.map((s) => `<div class="card row"><b>${esc(s.icon || "🎮")} ${esc(s.name)}</b><button class="ghost" data-a="tst" data-v="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("")}
+    <div class="card rows"><input id="sn" placeholder="Name, e.g. PS5 Station"><input id="si" placeholder="Emoji icon, e.g. 🎮"><input id="su" placeholder="Image link (optional)"><button class="btn sm" data-a="addst">Add station</button></div>
+    <h2>Games and rates</h2>
+    ${games.map((g) => `<div class="card row"><div><b>${esc(g.name)}</b><small>on ${esc(stations.find((s) => s.id === g.stationId)?.name || "?")}</small></div>
+      <div class="row"><span class="mute">₹/hr</span><input type="number" min="0" style="width:90px" value="${g.pricePerHour}" data-p="${g.id}"><button class="ghost" data-a="tg" data-v="${g.id}">${g.active === false ? "Enable" : "Disable"}</button></div></div>`).join("")}
+    <div class="card rows"><input id="gn" placeholder="Game name, e.g. FIFA 25"><select id="gs">${stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select><input id="gp" type="number" min="0" placeholder="₹ per hour"><button class="btn sm" data-a="addg">Add game</button></div>`;
+  $("app").innerHTML = `<div class="top"><span class="brand">Game<span>Cafe</span> Admin</span><button class="ghost" data-a="out">Log out</button></div>
+    <div class="chips">${[["dash", "Dashboard"], ["book", "Bookings"], ["setup", "Games & rates"]].map(([k, l]) => `<button class="chip ${tab === k ? "on" : ""}" data-a="tab" data-v="${k}">${l}</button>`).join("")}</div>${body}`;
 }
 
-function render() {
-  const list = bookings.filter((b) => b.date === date && b.status !== "failed")
-    .sort((a, b) => a.hours[0] - b.hours[0]);
-  const revenue = list.filter((b) => b.status === "confirmed").reduce((s, b) => s + b.amount, 0);
-  $("app").innerHTML = `
-  <div class="panel"><div class="row" style="justify-content:space-between">
-    <label>Date <input type="date" id="dt" value="${date}"></label><div><h2>₹${revenue}</h2><span class="mute">confirmed today</span></div></div></div>
-  <div class="panel wrap"><h2>Bookings</h2>${list.length ? `<table><tr><th>Time</th><th>Station</th><th>Customer</th><th>Paid</th><th>Status</th><th></th></tr>${list.map((b) =>
-    `<tr><td>${b.hours.map(fmt).join(", ")}</td><td>${b.stationName}</td><td>${b.userName || b.userEmail}</td><td>₹${b.amount}</td>
-    <td><span class="tag ${b.status}">${b.status}</span></td>
-    <td>${b.status === "confirmed" || b.status === "conflict" ? `<button class="ghost" data-c="${b.id}">Cancel + refund</button>` : ""}</td></tr>`).join("")}</table>` : `<p class="mute">No bookings for this date.</p>`}</div>
-  <div class="panel"><h2>Stations</h2>
-    ${stations.map((s) => `<div class="row" style="margin-bottom:8px"><b style="min-width:120px">${s.name}</b>
-      <span class="mute">₹</span><input type="number" min="0" value="${s.pricePerHour}" data-p="${s.id}" style="width:90px">
-      <button class="ghost" data-t="${s.id}">${s.active === false ? "Enable" : "Disable"}</button></div>`).join("")}
-    <div class="row"><input id="nn" placeholder="New station, e.g. PC 5"><input id="np" type="number" placeholder="₹ per hour" style="width:120px"><button id="add">Add station</button></div></div>`;
-  $("dt").onchange = (e) => { date = e.target.value; render(); };
-  document.querySelectorAll("[data-c]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Cancel this booking and refund the customer?")) return;
-    b.disabled = true; await fn("adminCancel")({ bookingId: b.dataset.c }); });
-  document.querySelectorAll("[data-p]").forEach((i) => i.onchange = () =>
-    fs.updateDoc(fs.doc(db, "stations", i.dataset.p), { pricePerHour: +i.value }));
-  document.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => {
-    const s = stations.find((x) => x.id === b.dataset.t); fs.updateDoc(fs.doc(db, "stations", s.id), { active: s.active === false }); });
-  $("add").onclick = () => { if ($("nn").value && $("np").value)
-    fs.addDoc(fs.collection(db, "stations"), { name: $("nn").value, pricePerHour: +$("np").value, active: true }); };
-}
+const A = {
+  tab: (v) => { tab = v; msg = ""; render(); }, flt: (v) => { flt = v; render(); }, out: () => signOut(auth),
+  cancel: async (v) => { if (!confirm("Cancel this booking and refund the customer?")) return;
+    try { const { data } = await fn("adminCancel")({ bookingId: v }); alert(data.refunded ? "Cancelled and refunded." : "Cancelled. Refund not done automatically, check Razorpay."); } catch (e) { alert(e.message); } },
+  tst: (v) => { const s = stations.find((x) => x.id === v); fs.updateDoc(fs.doc(db, "stations", v), { active: s.active === false }); },
+  tg: (v) => { const g = games.find((x) => x.id === v); fs.updateDoc(fs.doc(db, "games", v), { active: g.active === false }); },
+  addst: async () => { const n = $("sn").value.trim(); if (!n) return;
+    await fs.addDoc(fs.collection(db, "stations"), { name: n, icon: $("si").value.trim() || "🎮", imageUrl: $("su").value.trim(), active: true }); msg = ""; },
+  addg: async () => { const n = $("gn").value.trim(), p = +$("gp").value, s = $("gs").value; if (!n || !p || !s) { msg = "Enter game name, station and price."; return render(); }
+    await fs.addDoc(fs.collection(db, "games"), { name: n, stationId: s, pricePerHour: p, active: true }); msg = ""; },
+};
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-a]"); if (t) A[t.dataset.a](t.dataset.v); });
+document.addEventListener("change", (e) => { if (e.target.dataset.p) fs.updateDoc(fs.doc(db, "games", e.target.dataset.p), { pricePerHour: +e.target.value }); });
 </script></body></html>
