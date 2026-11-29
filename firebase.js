@@ -90,5 +90,5 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .slots{grid-template-columns:repeat(3,1fr)}.top{gap:10px}.top b{font-size:1.05rem}.ok{color:var(--ok)}
 .pl{display:flex;align-items:center;gap:14px}.pl b{font-size:1.3rem;min-width:24px;text-align:center}
 .thumb{width:56px;flex:none}.tier input{min-width:0}
-main{padding-bottom:200px}.bar{padding-bottom:72px}
+main{padding-bottom:200px}.bar{padding-bottom:12px}
 `;
